@@ -948,7 +948,9 @@ class PdfTests(TmpDirTest):
                                      if isinstance(n, ast.ImportFrom) and n.module}
         third_party = mods - set(sys.stdlib_module_names) - {"prepare", "zoning", "zoning_import",
                                                              "__future__"}
-        self.assertEqual(third_party, {"requests"})
+        # dotenv (already in requirements.txt) is imported inside hosted_config only:
+        # reviews/45_rules_llm_provider, LP-06.
+        self.assertEqual(third_party, {"requests", "dotenv"})
 
 
 # ---------------------------------------------------------------------------
@@ -1197,11 +1199,20 @@ class OutputGuardTests(TmpDirTest):
 
     def test_static_writes_go_through_safe_write(self):
         tree = ast.parse((REPO_ROOT / "rules_scrape.py").read_text())
-        funcs = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+        # Every function definition, keyed by (class, name): a second function
+        # of the same name can neither hide the first from this scan nor
+        # inherit its temp-file exemption (reviews/45_rules_llm_provider, LP-18).
+        funcs = [("", n) for n in tree.body if isinstance(n, ast.FunctionDef)]
+        for cls in (n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)):
+            funcs += [(cls.name, n) for n in cls.body if isinstance(n, ast.FunctionDef)]
+        self.assertEqual(sum(isinstance(n, ast.FunctionDef) for n in ast.walk(tree)),
+                         sum(sum(isinstance(x, ast.FunctionDef) for x in ast.walk(fn))
+                             for _c, fn in funcs))
         writers = {"write_text", "write_bytes", "replace", "rename", "unlink", "dump", "copy",
                    "copyfile", "move", "touch"}
-        allowed_temp = {"pdf_document", "_invoke"}      # temp-dir files only
-        for name, fn in funcs.items():
+        allowed_temp = {("", "pdf_document"), ("LlmExtractor", "_invoke")}  # temp-dir files only
+        for owner, fn in funcs:
+            name = fn.name
             for node in ast.walk(fn):
                 if not isinstance(node, ast.Call):
                     continue
@@ -1218,7 +1229,7 @@ class OutputGuardTests(TmpDirTest):
                 if isinstance(f, ast.Name) and f.id == "open":
                     self.assertEqual(name, "safe_write", node.lineno)
                 if isinstance(f, ast.Attribute) and f.attr in writers and f.attr != "replace":
-                    self.assertIn(name, allowed_temp, (name, f.attr, node.lineno))
+                    self.assertIn((owner, name), allowed_temp, (name, f.attr, node.lineno))
                 if isinstance(f, ast.Attribute) and f.attr == "replace" and isinstance(
                         f.value, ast.Name) and f.value.id == "os":
                     self.assertEqual(name, "safe_write", node.lineno)

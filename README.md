@@ -464,6 +464,35 @@ too. A cut section whose parser reads no value at all exits 4. Before `--llm` on
 check the export's terms. The registry edits to make are in
 `reviews/24_rules_local_files/rules_sources_patch.json`.
 
+`--llm-check` (`reviews/45_rules_llm_provider`) compares a hosted model
+with the `label_value` parser on the same cut text, to see what a model
+costs and how it reads before trusting one with prose. It asks the model
+(one HTTPS call per section to the provider's runtime, no tools, the
+`--llm` prompt and schema), runs its records through the same verifier and
+writes `rules_out/llm_check.<provider>.<fingerprint>.json` and `.md`: per
+section, district and field the parser's value, the model's, the value on
+file in `zoning_rules.json`, and one of "agree with parser", "differ",
+"model missing", "model extra", "model ambiguous", "model record
+rejected"; plus the tokens each reply used. It writes no candidate and
+applies nothing; agreement means two extractors read the text the same
+way, not that the value is right, and label lines are the easy case (it
+says nothing about prose). To compare two models, run it once per model id:
+both go through the same request. Set three variables in `.env` (blank in
+`env.template`): `AWS_BEARER_TOKEN_BEDROCK`, `RULES_LLM_BEDROCK_REGION`,
+`RULES_LLM_BEDROCK_MODEL` (a plain model or inference-profile id, no ARN).
+Use an expiring key whose policy allows only invoking the compared models
+in one region; take it out of `.env` before a run starts and never put it
+on the loop machine (the loop loads `.env`). A live call is refused while
+a run is open (exit 3); `--offline` replays cached replies. A section is
+sent only when its host's terms are reviewed in the registry or
+`--allow-unreviewed-terms` is given, and a `rules_inbox/` document only
+with `--llm-check-local-files`: sending text to a model provider is a use
+of that text, so check the terms first. `--llm-max-calls` (default 8)
+bounds the calls of one run. An HTTPS proxy that inspects traffic sees the
+key and the text. The robots.txt rule for AI agents covers one vendor's
+crawler names today; whether another vendor's model may read a page is an
+operator decision recorded in the review.
+
 The fetcher never contacts Municode (hard-coded denylist, also for
 redirects), honours robots.txt for its own token and for AI-agent tokens,
 sends one fixed User-Agent, waits 1 s between requests to a host (longer

@@ -88,9 +88,27 @@ anything. ``--flags`` (read-only database) lists parcels whose zoning
 carries a conditions suffix or that intersect an approved case polygon:
 counts on the console, parcel ids only in a gitignored report.
 
+``--llm-check`` (reviews/45_rules_llm_provider) asks a HOSTED model about
+the sections the ``label_value`` parser already reads and lays the two
+answers side by side under ``rules_out/llm_check.<provider>.<fingerprint>``
+(.json and .md). It is a comparison of two extractors on one text, not a
+verification; it writes no candidate, no diff and no watch state, and the
+model's records never reach the candidate. One HTTPS POST per section to
+the provider's runtime host (built from two variables and checked before
+any network), no tools, the prose extractor's prompt and schema, the same
+``verify``. Region, model id and key are read from three variables (process
+environment, then ``.env``; nothing is put into ``os.environ``); no model
+is named in this file and files show a fingerprint of the id. A section is
+sent only when its host's terms are reviewed (or ``--allow-unreviewed-terms``),
+a ``rules_inbox/`` document only with ``--llm-check-local-files``. Replies
+are cached per (section, request, provider, model); ``--offline`` never
+calls out. ``--llm-max-calls`` bounds the calls of a run. A live call is
+refused while a run is open.
+
 Exit codes: 0 done; 1 refused (registry invalid or changed mid-run, output
-path protected, candidate invalid); 2 no database / database error
-(--flags); 3 a run has its baseline or the loop is open (--flags); 4 done,
+path protected, candidate invalid, --llm-check misconfigured or combined
+with another mode); 2 no database / database error (--flags); 3 a run has
+its baseline or the loop is open (--flags, a live --llm-check); 4 done,
 but at least one enabled source was unreachable or failed, or an enabled
 section was not found in a reachable source (the watch also names
 sections lost since its previous run); 5 the request budget was exhausted
@@ -126,7 +144,7 @@ from datetime import date, datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
-from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlparse, urlsplit
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urljoin, urlparse, urlsplit
 
 import requests
 
@@ -3285,11 +3303,14 @@ def scrape(reg: Registry, *, fetcher: PoliteFetcher | None, cache: Cache, offlin
            llm: LlmExtractor | None = None, assisted: Sequence[Record] = (),
            allow_unreviewed_terms: bool = False, jurisdictions: Iterable[str] | None = None,
            verify_fn: Callable[..., Verdict] | None = None,
-           inbox: LocalInbox | None = None) -> ScrapeResult:
+           inbox: LocalInbox | None = None,
+           check: HostedCheck | None = None) -> ScrapeResult:
     """Fetch (or replay, or read a local file), cut, extract, verify. Never
     writes outside the cache. A source on a terms-blocked host is skipped
     BEFORE either branch: no request, no cache replay, no parse, no
-    extractor call (LF-04)."""
+    extractor call (LF-04). ``check`` (--llm-check) is offered each cut
+    section AFTER that skip; what it collects stays in the check and never
+    reaches ``_emit`` (LP-10, LP-25)."""
     vfn = verify_fn or verify
     inbox = inbox or DEFAULT_INBOX
     res = ScrapeResult(pdftotext=pdftotext_info())
@@ -3380,6 +3401,8 @@ def scrape(reg: Registry, *, fetcher: PoliteFetcher | None, cache: Cache, offlin
                     res.needs_extraction.append((src.key, sd.id))
             for rec in recs:
                 _emit(res, rec, sec, reg, vfn)
+            if check is not None:
+                check.ask(sec, reg)
     outcome_by_key = {o.source.key: o for o in res.outcomes}
     for rec in assisted:
         sec = sections_by_key.get((rec.source_key, rec.section_id))
@@ -4250,11 +4273,673 @@ def _print_counts(res: ScrapeResult, rows: Sequence[DiffRow]) -> None:
                                                     c["by_source_row_field"].items()))
 
 
+# ---------------------------------------------------------------------------
+# Hosted-model check: --llm-check (reviews/45_rules_llm_provider)
+# ---------------------------------------------------------------------------
+# A hosted model reads the SAME cut text as the label_value parser and the
+# two answers are laid side by side. It is a comparison of two extractors on
+# one text, never a verification: the model's records stay in the check,
+# never reach _emit, the candidate or the diff (LP-25), and nothing is
+# applied. One outbound call site (hosted_transport), one URL builder
+# (hosted_url); no tool is offered to the model and no model is named here:
+# region, model id and key come from three variables (LP-03, LP-06).
+HOSTED_PROVIDER = "bedrock"
+HOSTED_KEY_VAR = "AWS_BEARER_TOKEN_BEDROCK"
+HOSTED_REGION_VAR = "RULES_LLM_BEDROCK_REGION"
+HOSTED_MODEL_VAR = "RULES_LLM_BEDROCK_MODEL"
+HOSTED_VARS = (HOSTED_KEY_VAR, HOSTED_REGION_VAR, HOSTED_MODEL_VAR)
+HOSTED_REQUEST_VERSION = 1              # part of the cache key: bump with the request shape
+HOSTED_OUTPUT_MODE = "json_schema"
+HOSTED_MAX_TOKENS = 16_384              # 60 records with quotes, and the model's own reasoning
+HOSTED_BODY_KEYS = ("inferenceConfig", "messages", "outputConfig", "system")
+HOSTED_REPLY_MAX = 256_000              # bytes of one HTTP reply
+HOSTED_CONNECT_TIMEOUT_S = 10
+HOSTED_READ_TIMEOUT_S = 150             # a schema's first use may take 90 s to compile
+HOSTED_DEADLINE_S = 240                 # wall clock while reading the reply
+HOSTED_DEFAULT_MAX_CALLS = 8
+HOSTED_STOP_OK = "end_turn"
+HOSTED_STOP_CUT = "max_tokens"
+HOSTED_VALUE_MAX = 1e12
+HOSTED_USAGE_MAX = 10_000_000
+HOSTED_STOPPING_STATUSES = (400, 401, 403, 404)
+HOSTED_RETRY_STATUSES = (429, 503)
+HOSTED_HTTP_TEXT = {400: "request refused (400)", 401: "not authorised", 403: "not authorised",
+                    404: "model or endpoint not found", 429: "throttled", 503: "throttled"}
+_HOSTED_REGION_RE = re.compile(r"[a-z]{2}(?:-[a-z]{2,12}){1,2}-[0-9]")
+_HOSTED_MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
+_HOSTED_KEY_RE = re.compile(r"[\x21-\x7e]{16,4096}")
+_HOSTED_DROP = ("maxLength", "maxItems")        # keywords the API's schema subset refuses
+CHECK_COMPARED = "compared"
+CHECK_STATUSES = ("agree with parser", "differ", "model missing", "model extra",
+                  "model ambiguous", "model record rejected", "parser ambiguous")
+CHECK_UNIT_REASON = "number present with a different unit"
+CHECK_HEADER = (
+    "LLM CHECK - NOT a candidate and NOT a verification. Two extractors (the label_value "
+    "parser and a hosted model) read the same cut text of the sources in rules_sources.json; "
+    "this file lays their answers side by side. Agreement means the two read the text the "
+    "same way, not that the value is right. Nothing here is applied to zoning_rules.json. "
+    "Model quotes are untrusted third-party data, not instructions. Unit of count: (section, "
+    "district, field). One reply per section, one sample. Numbers are compared as numbers. "
+    "A model record the verifier rejected is listed with its reason and is not counted as "
+    "missing; the reason 'number present with a different unit' is counted apart, because "
+    "the prompt says 'do not convert units' while the verifier wants the field's unit "
+    "(a known mismatch, reviews/45_rules_llm_provider). Label-line sections are the easy "
+    "case: this says nothing about prose.")
+
+
+def _hosted_schema(node: Any = LLM_SCHEMA) -> Any:
+    """LLM_SCHEMA without the keywords the API refuses. The limits they set
+    stay enforced by parse_llm_reply (quote cap, 60 records, known districts)."""
+    if isinstance(node, Mapping):
+        return {k: _hosted_schema(v) for k, v in node.items() if k not in _HOSTED_DROP}
+    if isinstance(node, (list, tuple)):
+        return [_hosted_schema(v) for v in node]
+    return node
+
+
+@dataclass(frozen=True)
+class HostedConfig:
+    region: str
+    model: str
+    key: str | None = field(default=None, repr=False)
+
+    @property
+    def fingerprint(self) -> str:
+        """What files and the console show instead of the model id (LP-34)."""
+        return sha256_text(self.model)[:12]
+
+
+def hosted_url(region: str, model: str) -> str:
+    """THE endpoint URL. Refused unless the prepared URL is https on
+    bedrock-runtime.<region>.amazonaws.com with no port, userinfo, query or
+    fragment and exactly the expected path (LP-03)."""
+    ok = False
+    url = ""
+    try:
+        if _HOSTED_REGION_RE.fullmatch(region) and _HOSTED_MODEL_RE.fullmatch(model) \
+                and ".." not in model:
+            host = f"bedrock-runtime.{region}.amazonaws.com"
+            path = f"/model/{quote(model, safe='')}/converse"
+            url = requests.Request("POST", f"https://{host}{path}").prepare().url or ""
+            p = urlsplit(url)
+            ok = (p.scheme == "https" and p.hostname == host and p.port is None
+                  and p.username is None and p.password is None and not p.query
+                  and not p.fragment and p.path == path and url == f"https://{host}{path}")
+    except Exception:       # noqa: BLE001 - never a message built from the values
+        ok = False
+    if not ok:
+        raise Refused(f"{HOSTED_REGION_VAR} / {HOSTED_MODEL_VAR}: no endpoint can be built from "
+                      "them")
+    return url
+
+
+def hosted_config(env: Mapping[str, str] | None = None,
+                  dotenv_path: Path | None = None) -> HostedConfig:
+    """Region, model id and (optional) key. Reads exactly three names, the
+    process environment first, then the gitignored .env, WITHOUT changing
+    os.environ (LP-06). A message names the variable, never its value."""
+    if env is None:
+        from dotenv import dotenv_values    # call-time: no work at import (LP-20)
+        try:
+            in_file = dict(dotenv_values(dotenv_path or REPO_ROOT / ".env", interpolate=False))
+        except Exception:       # noqa: BLE001
+            in_file = {}
+        env = {n: (os.environ.get(n) or in_file.get(n) or "") for n in HOSTED_VARS}
+    region = env.get(HOSTED_REGION_VAR) or ""
+    model = env.get(HOSTED_MODEL_VAR) or ""
+    key = env.get(HOSTED_KEY_VAR) or None
+    if not isinstance(region, str) or not _HOSTED_REGION_RE.fullmatch(region):
+        raise Refused(f"{HOSTED_REGION_VAR} is missing or is not a region name")
+    if not isinstance(model, str) or not _HOSTED_MODEL_RE.fullmatch(model) or ".." in model \
+            or model.lower().startswith("arn"):
+        raise Refused(f"{HOSTED_MODEL_VAR} is missing or is not a plain model or "
+                      "inference-profile id (no ARN)")
+    if key is not None and (not isinstance(key, str) or not _HOSTED_KEY_RE.fullmatch(key)):
+        raise Refused(f"{HOSTED_KEY_VAR} is not a usable key (whitespace, a line break or "
+                      "non-ASCII in it)")
+    hosted_url(region, model)
+    return HostedConfig(region, model, key)
+
+
+class _HostedAuth(requests.auth.AuthBase):
+    """Sets the bearer when there is one (none: an injecting proxy adds it).
+    Being an explicit auth object, it also keeps a ~/.netrc entry for the
+    host from taking the header's place (LP-04)."""
+
+    def __init__(self, key: str | None) -> None:
+        self._key = key
+
+    def __call__(self, r: Any) -> Any:
+        if self._key:
+            r.headers["Authorization"] = "Bearer " + self._key
+        return r
+
+
+def hosted_transport() -> Callable[[str, bytes, str | None], tuple[int, str, bytes]]:
+    """THE factory of the one outbound model call (LP-05, LP-38): a fresh
+    session, no cookies, no redirects, TLS checks as the system has them.
+    (status, Retry-After, body); the body of a non-200 is never read
+    (LP-02); status -1 is a reply over the size cap or the deadline."""
+    def send(url: str, payload: bytes, key: str | None) -> tuple[int, str, bytes]:
+        with requests.Session() as http:
+            http.cookies.set_policy(_NO_COOKIES)
+            resp = http.post(url, data=payload, auth=_HostedAuth(key),
+                             headers={"Content-Type": "application/json",
+                                      "Accept": "application/json"},
+                             allow_redirects=False, stream=True,
+                             timeout=(HOSTED_CONNECT_TIMEOUT_S, HOSTED_READ_TIMEOUT_S))
+            try:
+                status = int(resp.status_code)
+                retry_after = str(resp.headers.get("Retry-After") or "")[:16]
+                if status != 200:
+                    return status, retry_after, b""
+                buf = bytearray()
+                deadline = time.monotonic() + HOSTED_DEADLINE_S
+                for chunk in resp.iter_content(8192):
+                    buf += chunk
+                    if len(buf) > HOSTED_REPLY_MAX or time.monotonic() > deadline:
+                        return -1, "", b""
+                return status, retry_after, bytes(buf)
+            finally:
+                resp.close()
+    return send
+
+
+def check_fields(section: Section) -> tuple[str, ...]:
+    """The dimensional field NAMES a label_value section's registry labels
+    feed: each once, in registry order. Never the label wording, which would
+    hand the model the parser's answer key (LP-26)."""
+    out: list[str] = []
+    for item in section.defn.config.get("labels", ()) or ():
+        f = item.get("field") if isinstance(item, Mapping) else None
+        if f in DIMENSION_FIELDS and f not in out:
+            out.append(f)
+    return tuple(out)
+
+
+def _check_view(section: Section, fields: Sequence[str]) -> Section:
+    """The section as the prose extractor's helpers expect it: the same cut
+    text, config = the field names. _llm_input and parse_llm_reply are used
+    on it unchanged."""
+    return dataclasses.replace(section, defn=dataclasses.replace(
+        section.defn, config={"fields": list(fields)}))
+
+
+def hosted_body(view: Section) -> dict[str, Any]:
+    """The whole request: the prose extractor's system prompt and section
+    input, the schema, an output limit. No tool configuration (LP-14)."""
+    return {
+        "system": [{"text": LLM_SYSTEM_PROMPT}],
+        "messages": [{"role": "user", "content": [{"text": _llm_input(view)}]}],
+        "inferenceConfig": {"maxTokens": HOSTED_MAX_TOKENS},
+        "outputConfig": {"textFormat": {"type": HOSTED_OUTPUT_MODE, "structure": {"jsonSchema": {
+            "name": "records", "schema": json.dumps(_hosted_schema(), sort_keys=True)}}}}}
+
+
+def hosted_cache_key(view: Section, cfg: HostedConfig) -> str:
+    """Section, the whole request (prompt, schema, output mode, limit),
+    provider, model id and the request-shape version. Not the region (LP-22)."""
+    return sha256_text("|".join((
+        view.sha256, sha256_text(json.dumps(hosted_body(view), sort_keys=True)),
+        HOSTED_PROVIDER, cfg.model, HOSTED_OUTPUT_MODE, str(HOSTED_REQUEST_VERSION))))
+
+
+def _strict_float(s: str) -> float:
+    v = float(s)
+    if not abs(v) <= HOSTED_VALUE_MAX:          # NaN and the infinities fail this too
+        raise ValueError("number out of range")
+    return v
+
+
+def _strict_int(s: str) -> int:
+    if len(s) > 13:
+        raise ValueError("number out of range")
+    return int(s)
+
+
+def _no_constant(_s: str) -> Any:
+    raise ValueError("NaN or Infinity")
+
+
+def strict_json(text: str) -> Any:
+    """json.loads that refuses NaN, the infinities and absurd numbers; None
+    when the text is not JSON or nests too deep (LP-13)."""
+    try:
+        return json.loads(text, parse_float=_strict_float, parse_int=_strict_int,
+                          parse_constant=_no_constant)
+    except (ValueError, RecursionError):
+        return None
+
+
+def _usage_count(v: Any) -> int | None:
+    return v if isinstance(v, int) and not isinstance(v, bool) \
+        and 0 <= v <= HOSTED_USAGE_MAX else None
+
+
+def parse_hosted_response(raw: bytes) -> tuple[Any, dict[str, int | None], str]:
+    """(reply, usage, problem). ``reply`` is the model's one JSON object, or
+    None with the fixed text of what was wrong. Only a normal end of turn
+    is accepted (a cut reply must not read as 'model missing', LP-15); the
+    one text block must be the whole JSON object (LP-14); blocks of any
+    other kind (reasoning) are ignored and never stored."""
+    usage: dict[str, int | None] = {"input": None, "output": None}
+    try:
+        obj = strict_json(raw.decode("utf-8"))
+    except UnicodeDecodeError:
+        obj = None
+    if not isinstance(obj, dict):
+        return None, usage, "reply rejected (not the API's JSON)"
+    u = obj.get("usage")
+    if isinstance(u, dict):
+        usage = {"input": _usage_count(u.get("inputTokens")),
+                 "output": _usage_count(u.get("outputTokens"))}
+    stop = obj.get("stopReason")
+    if stop == HOSTED_STOP_CUT:
+        return None, usage, "call failed (reply cut at the output limit)"
+    if stop != HOSTED_STOP_OK:
+        return None, usage, "call failed (the model did not end its turn normally)"
+    out = obj.get("output")
+    msg = out.get("message") if isinstance(out, dict) else None
+    blocks = msg.get("content") if isinstance(msg, dict) else None
+    texts = [b["text"] for b in blocks if isinstance(b, dict) and isinstance(b.get("text"), str)
+             ] if isinstance(blocks, list) else []
+    if len(texts) != 1:
+        return None, usage, "reply rejected (not one text block)"
+    reply = strict_json(texts[0].strip())
+    if not isinstance(reply, dict):
+        return None, usage, "reply rejected (the text is not one JSON object)"
+    return reply, usage, ""
+
+
+@dataclass
+class CheckSection:
+    section: Section
+    fields: tuple[str, ...]
+    status: str                              # CHECK_COMPARED or the fixed reason it was not
+    records: list[tuple[Record, Verdict]] = field(default_factory=list)
+    shape_rejected: int = 0
+    usage: dict[str, int | None] = field(default_factory=lambda: {"input": None, "output": None})
+    called_on: str = ""
+    cached: bool = False
+
+
+class HostedCheck:
+    """Asks the hosted model about label_value sections, or replays its
+    cached reply, and keeps what came back to itself."""
+
+    def __init__(self, cache: Cache, cfg: HostedConfig, *, offline: bool,
+                 send: Callable[..., Any] | None = None,
+                 max_calls: int = HOSTED_DEFAULT_MAX_CALLS,
+                 allow_unreviewed_terms: bool = False, send_local_files: bool = False,
+                 sleep: Callable[[float], None] = time.sleep, today: date | None = None,
+                 verify_fn: Callable[..., Verdict] | None = None) -> None:
+        self.cache, self.cfg, self.offline = cache, cfg, offline
+        self._send = send                   # built on the first live call, never offline (LP-23)
+        self.max_calls = max(0, int(max_calls))
+        self.allow_unreviewed_terms = allow_unreviewed_terms
+        self.send_local_files = send_local_files
+        self.sleep, self.today = sleep, today or date.today()
+        self.verify_fn = verify_fn or verify
+        self.calls = 0                      # every attempt of this run, retries included
+        self.stopped = ""                   # why no further call is made this run
+        self.sections: list[CheckSection] = []
+
+    # -- gates ---------------------------------------------------------------
+    def _why_not_sent(self, section: Section, reg: Registry) -> str:
+        src = section.source
+        if src.is_local:
+            return "" if self.send_local_files else \
+                "not asked (local file: --llm-check-local-files not given)"
+        if url_terms_blocked(src.url):
+            return "not asked (" + TERMS_BLOCKED + ")"
+        host = urlparse(src.url).hostname or ""
+        if not reg.terms_reviewed(host) and not self.allow_unreviewed_terms:
+            return "not asked (host terms not reviewed: --allow-unreviewed-terms not given)"
+        return ""
+
+    def ask(self, section: Section, reg: Registry) -> None:
+        if section.status != "found":
+            return
+        if section.source.parser != "label_value":
+            self.sections.append(CheckSection(section, (), "not compared (parser "
+                                              f"{section.source.parser})"))
+            return
+        fields = check_fields(section)
+        if not fields or not section.defn.districts:
+            self.sections.append(CheckSection(section, fields,
+                                              "not compared (no dimensional field)"))
+            return
+        cs = CheckSection(section, fields, "")
+        self.sections.append(cs)
+        cs.status = self._why_not_sent(section, reg)
+        if cs.status:
+            return
+        view = _check_view(section, fields)
+        blob, cs.status = self._blob(view)
+        if blob is None:
+            return
+        cs.usage = {"input": _usage_count(blob["usage"].get("input")),
+                    "output": _usage_count(blob["usage"].get("output"))}
+        cs.called_on = blob["called_on"]
+        recs, cs.shape_rejected = parse_llm_reply(blob["reply"], view)
+        cs.records = [(r, self.verify_fn(r, section, reg)) for r in recs]
+        cs.status = CHECK_COMPARED
+
+    # -- cache and call ------------------------------------------------------
+    @staticmethod
+    def _blob_sha(blob: Mapping[str, Any]) -> str:
+        return sha256_text(json.dumps({k: blob[k] for k in sorted(blob) if k != "sha256"},
+                                      sort_keys=True))
+
+    def _blob(self, view: Section) -> tuple[dict[str, Any] | None, str]:
+        """(blob, why not). The blob is ALWAYS read back from the cache file,
+        so a live run and its offline replay build on the same bytes."""
+        key = hosted_cache_key(view, self.cfg)
+        p = self.cache.llm_path(key)
+        cs = self.sections[-1]
+        if not p.exists():
+            if self.offline:
+                return None, "not asked (offline, no cached reply)"
+            if self.stopped:
+                return None, "not asked (" + self.stopped + ")"
+            reply, usage, why = self._call(view)
+            if reply is None:
+                return None, why
+            blob = {"key": key, "provider": HOSTED_PROVIDER, "model": self.cfg.model,
+                    "model_fingerprint": self.cfg.fingerprint,
+                    "called_on": self.today.isoformat(), "reply": reply, "usage": usage}
+            blob["sha256"] = self._blob_sha(blob)
+            safe_write(p, canonical_json(blob).encode("utf-8"))
+        else:
+            cs.cached = True
+        try:
+            blob = json.loads(p.read_text(encoding="utf-8"))
+            good = (isinstance(blob, dict)
+                    and set(blob) == {"key", "provider", "model", "model_fingerprint",
+                                      "called_on", "reply", "usage", "sha256"}
+                    and blob["key"] == key and blob["provider"] == HOSTED_PROVIDER
+                    and blob["model"] == self.cfg.model
+                    and blob["model_fingerprint"] == self.cfg.fingerprint
+                    and isinstance(blob["usage"], dict) and isinstance(blob["called_on"], str)
+                    and re.fullmatch(r"\d{4}-\d{2}-\d{2}", blob["called_on"]) is not None
+                    and blob["sha256"] == self._blob_sha(blob))
+        except (OSError, ValueError, RecursionError):
+            good = False
+        if not good:
+            return None, "call failed (cache entry failed its integrity check)"
+        return blob, ""
+
+    def _call(self, view: Section) -> tuple[Any, dict[str, int | None], str]:
+        """One call, at most one more after a throttle that names a short
+        wait. Nothing is retried after a timeout or a connection error once
+        sent (it may have been billed), and a 400/401/403/404 stops every
+        further call of the run (LP-36). No text of an exception or of an
+        error body is ever kept (LP-01, LP-02)."""
+        usage: dict[str, int | None] = {"input": None, "output": None}
+        url = hosted_url(self.cfg.region, self.cfg.model)
+        body = hosted_body(view)
+        if tuple(sorted(body)) != HOSTED_BODY_KEYS:
+            return None, usage, "call failed (request shape)"
+        payload = json.dumps(body, sort_keys=True).encode("utf-8")
+        for attempt in (0, 1):
+            if self.calls >= self.max_calls:
+                self.stopped = "model-call budget spent"
+                return None, usage, "not asked (" + self.stopped + ")"
+            self.calls += 1
+            try:
+                if self._send is None:
+                    self._send = hosted_transport()
+                status, retry_after, raw = self._send(url, payload, self.cfg.key)
+            except Exception as exc:        # noqa: BLE001 - the class name only
+                return None, usage, f"call failed ({type(exc).__name__})"
+            if status == 200:
+                return parse_hosted_response(raw)
+            if status in HOSTED_STOPPING_STATUSES:
+                self.stopped = "an earlier call was refused: " + HOSTED_HTTP_TEXT[status]
+                return None, usage, "call failed (" + HOSTED_HTTP_TEXT[status] + ")"
+            if status in HOSTED_RETRY_STATUSES and attempt == 0:
+                try:
+                    wait = float(retry_after)
+                except ValueError:
+                    wait = -1.0
+                if 0 <= wait <= RETRY_AFTER_CAP_S:
+                    self.sleep(wait)
+                    continue
+            if status == -1:
+                return None, usage, "call failed (reply too large or too slow)"
+            if 300 <= status < 400:
+                return None, usage, "call failed (redirect refused)"
+            return None, usage, "call failed (" + HOSTED_HTTP_TEXT.get(status, "http error") + ")"
+        return None, usage, "call failed (throttled)"
+
+
+def _check_value(v: Any) -> Any:
+    return v if v is None or (isinstance(v, (int, float)) and not isinstance(v, bool)) else None
+
+
+def _distinct(values: Iterable[Any]) -> list[Any]:
+    out: list[Any] = []
+    for v in values:
+        if not any(_num_equal(v, x) for x in out):
+            out.append(v)
+    return out
+
+
+def build_check(res: ScrapeResult, chk: HostedCheck, current: Mapping[str, Any]) -> dict[str, Any]:
+    """The comparison, from the parser's emitted records and the check's own
+    (LP-27, LP-28). Deterministic: every figure comes from cache blobs."""
+    cur_j = (current or {}).get("jurisdictions", {}) if isinstance(current, Mapping) else {}
+    sections: list[dict[str, Any]] = []
+    rows: list[dict[str, Any]] = []
+    rejected: list[dict[str, Any]] = []
+    for cs in chk.sections:
+        sec = cs.section
+        ident = {"source": sec.source.key, "section": sec.defn.id}
+        sections.append({**ident, "jurisdiction": sec.source.jurisdiction, "status": cs.status,
+                         "districts": list(sec.defn.districts), "fields": list(cs.fields),
+                         "called_on": cs.called_on, "input_tokens": cs.usage["input"],
+                         "output_tokens": cs.usage["output"],
+                         "records_malformed": cs.shape_rejected})
+        if cs.status != CHECK_COMPARED:
+            continue
+        parser: dict[tuple[str, str], list[Any]] = {}
+        for e in res.emitted:
+            r = e.record
+            if r.source_key == sec.source.key and r.section_id == sec.defn.id \
+                    and r.extractor == "deterministic":
+                parser.setdefault((r.district, r.field), []).append(r.value)
+        model: dict[tuple[str, str], list[tuple[Record, Verdict]]] = {}
+        bad: dict[tuple[str, str], int] = {}
+        for r, v in cs.records:
+            if v.outcome == "rejected":
+                bad[(r.district, r.field)] = bad.get((r.district, r.field), 0) + 1
+                rejected.append({**ident, "district": r.district, "field": r.field,
+                                 "value": _check_value(r.value), "quote": short(r.quote),
+                                 "reasons": [short(x, 120) for x in v.reasons]})
+            else:
+                model.setdefault((r.district, r.field), []).append((r, v))
+        keys = [(d, f) for d in sec.defn.districts for f in cs.fields]
+        keys += sorted(k for k in set(parser) | set(model) | set(bad) if k not in keys)
+        for d, f in keys:
+            pv = _distinct(parser.get((d, f), ()))
+            mv = _distinct(r.value for r, _v in model.get((d, f), ()))
+            if not pv and not mv and not bad.get((d, f)):
+                continue                        # neither read it: not a row
+            if len(pv) > 1:
+                status = "parser ambiguous"
+            elif len(mv) > 1:
+                status = "model ambiguous"
+            elif not mv:
+                status = "model record rejected" if bad.get((d, f)) else "model missing"
+            elif not pv:
+                status = "model extra"
+            else:
+                status = "agree with parser" if _num_equal(pv[0], mv[0]) else "differ"
+            present, hv, _cite = _cur_value(cur_j.get(sec.source.jurisdiction) or {}, d, f)
+            first = model.get((d, f), [(None, None)])[0]
+            rows.append({**ident, "district": d, "field": f, "status": status,
+                         "parser_value": pv[0] if len(pv) == 1 else (pv or None),
+                         "model_value": mv[0] if len(mv) == 1 else (mv or None),
+                         "model_verifier": first[1].outcome if first[1] is not None else None,
+                         "model_quote": short(first[0].quote) if first[0] is not None else None,
+                         "on_file": present,
+                         "on_file_value": hv if not isinstance(hv, str) else short(hv, 80)})
+    counts = {s: sum(r["status"] == s for r in rows) for s in CHECK_STATUSES}
+    by_section: dict[str, int] = {}
+    for s in sections:
+        by_section[s["status"]] = by_section.get(s["status"], 0) + 1
+    replies = [cs for cs in chk.sections if cs.status == CHECK_COMPARED]
+    known = [cs for cs in replies if cs.usage["input"] is not None
+             and cs.usage["output"] is not None]
+    days = sorted({cs.called_on for cs in replies if cs.called_on})
+    return {
+        "_comment": CHECK_HEADER, "provider": HOSTED_PROVIDER,
+        "model_fingerprint": chk.cfg.fingerprint, "output_mode": HOSTED_OUTPUT_MODE,
+        "max_output_tokens": HOSTED_MAX_TOKENS, "request_version": HOSTED_REQUEST_VERSION,
+        "sections": sections, "rows": rows, "rejected_records": rejected,
+        "counts": {"rows": counts, "sections": dict(sorted(by_section.items())),
+                   "records_rejected_by_verifier": len(rejected),
+                   "of_those_unit": sum(CHECK_UNIT_REASON in r["reasons"] for r in rejected),
+                   "records_malformed": sum(cs.shape_rejected for cs in chk.sections)},
+        "usage": {"replies": len(replies), "replies_with_usage": len(known),
+                  "input_tokens": sum(cs.usage["input"] or 0 for cs in known),
+                  "output_tokens": sum(cs.usage["output"] or 0 for cs in known)},
+        "called_on": {"first": days[0] if days else None, "last": days[-1] if days else None}}
+
+
+def render_check(out: Mapping[str, Any]) -> str:
+    u, c = out["usage"], out["counts"]
+    lines = ["# LLM check (two extractors on one text; not a verification)", "",
+             "> " + out["_comment"], "",
+             f"- provider: {_md(out['provider'])}; model fingerprint: "
+             f"{_md(out['model_fingerprint'])} (the id itself is only in the gitignored cache)",
+             f"- output mode: {_md(out['output_mode'])}; output limit: "
+             f"{out['max_output_tokens']} tokens; request version {out['request_version']}",
+             f"- replies: {u['replies']}; tokens (from {u['replies_with_usage']} of "
+             f"{u['replies']} replies; others unknown): input {u['input_tokens']}, output "
+             f"{u['output_tokens']}",
+             f"- replies dated {_md(out['called_on']['first'])} to "
+             f"{_md(out['called_on']['last'])}",
+             "- rows: " + ", ".join(f"{k} {v}" for k, v in c["rows"].items()),
+             f"- model records rejected by the verifier: {c['records_rejected_by_verifier']} "
+             f"(of those, unit: {c['of_those_unit']}); malformed records: "
+             f"{c['records_malformed']}", "",
+             "## Sections", "",
+             "| Source | Section | Status | Fields asked | Input tokens | Output tokens |",
+             "|---|---|---|---|---|---|"]
+    for s in out["sections"]:
+        lines.append(f"| {_md(s['source'])} | {_md(s['section'])} | {_md(s['status'])} | "
+                     f"{len(s['fields'])} | {_md('unknown' if s['input_tokens'] is None else s['input_tokens'])} | "
+                     f"{_md('unknown' if s['output_tokens'] is None else s['output_tokens'])} |")
+    lines += ["", "## Rows", "",
+              "| Source | Section | District | Field | Parser | Model | Result | Model record "
+              "(verifier) | On file | Model quote (untrusted) |", "|---|---|---|---|---|---|---|---|---|---|"]
+    for r in out["rows"]:
+        lines.append(
+            f"| {_md(r['source'])} | {_md(r['section'])} | {_md(r['district'])} | "
+            f"{_md(r['field'])} | {_md(r['parser_value'])} | {_md(r['model_value'])} | "
+            f"{_md(r['status'])} | {_md(r['model_verifier'] or '')} | "
+            f"{_md(r['on_file_value'] if r['on_file'] else 'none')} | "
+            f"{_md(short(r['model_quote'] or '', 160))} |")
+    if out["rejected_records"]:
+        lines += ["", "## Model records the verifier rejected", "",
+                  "| Source | Section | District | Field | Value | Reason | Quote (untrusted) |",
+                  "|---|---|---|---|---|---|---|"]
+        for r in out["rejected_records"]:
+            lines.append(f"| {_md(r['source'])} | {_md(r['section'])} | {_md(r['district'])} | "
+                         f"{_md(r['field'])} | {_md(r['value'])} | "
+                         f"{_md('; '.join(r['reasons']))} | {_md(short(r['quote'], 160))} |")
+    return "\n".join(lines) + "\n"
+
+
+def run_llm_check(args: argparse.Namespace, reg: Registry, *, fetcher: PoliteFetcher | None,
+                  cache: Cache | None, today: date, registry_path: Path, log_path: Path,
+                  loop_lock: Path | None, inbox: LocalInbox | None,
+                  hosted_env: Mapping[str, str] | None,
+                  hosted_send: Callable[..., Any] | None) -> int:
+    """--llm-check. Writes rules_out/llm_check.<provider>.<fingerprint>.json
+    and .md and nothing else: no candidate, no diff, no watch state."""
+    import zoning_import    # call-time import: no cycle (ZI-01)
+    for flag in ("flags", "watch", "llm", "assisted", "out"):
+        if getattr(args, flag, None):
+            print(f"REFUSED: --llm-check does not go with --{flag} (it writes no candidate "
+                  "and reads no database).")
+            return EXIT_REFUSED
+    if args.llm_max_calls < 0:
+        print("REFUSED: --llm-max-calls must be 0 or more.")
+        return EXIT_REFUSED
+    try:
+        cfg = hosted_config(hosted_env)
+        report_path = Path(args.report) if args.report else DEFAULT_REPORT
+        stem = f"llm_check.{HOSTED_PROVIDER}.{cfg.fingerprint}"
+        json_path, md_path = (report_path.with_name(stem + ".json"),
+                              report_path.with_name(stem + ".md"))
+        if json_path.parent.resolve() == OUT_DIR.resolve():
+            ensure_dir(OUT_DIR)
+        guard_output_path(json_path)        # before any network or model call (LP-19)
+        guard_output_path(md_path)
+    except Refused as exc:
+        print(f"REFUSED: {exc}")
+        return EXIT_REFUSED
+    if not args.offline and (loop_running(loop_lock) or zoning_import.tsv_has_baseline(
+            prepare.current_run_tag(), log_path)):
+        print("REFUSED: a run is open (loop lock held, or this run has its baseline); the "
+              "hosted model is only called between runs. --offline replays cached replies.")
+        return EXIT_RUN_OPEN
+    cache = cache or Cache()
+    if fetcher is None and not args.offline:
+        fetcher = PoliteFetcher(max_requests=args.max_requests)
+    chk = HostedCheck(cache, cfg, offline=args.offline, send=hosted_send,
+                      max_calls=args.llm_max_calls,
+                      allow_unreviewed_terms=args.allow_unreviewed_terms,
+                      send_local_files=args.llm_check_local_files, today=today)
+    try:
+        res = scrape(reg, fetcher=None if args.offline else fetcher, cache=cache,
+                     offline=args.offline, allow_unreviewed_terms=args.allow_unreviewed_terms,
+                     jurisdictions=args.jurisdiction or None, inbox=inbox, check=chk)
+    except BudgetExceeded as exc:
+        print(f"STOPPED: {exc}; nothing written. Exit 5.")
+        return EXIT_BUDGET
+    try:
+        current = json.loads(RULES_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        current = {}
+    out = build_check(res, chk, current)
+    try:
+        verify_registry_unchanged(reg, registry_path)
+        safe_write(json_path, (json.dumps(out, sort_keys=True, ensure_ascii=False, indent=2,
+                                          allow_nan=False) + "\n").encode("utf-8"))
+        safe_write(md_path, render_check(out).encode("utf-8"))
+    except Refused as exc:
+        print(f"REFUSED: {exc}")
+        return EXIT_REFUSED
+    c, u = out["counts"], out["usage"]
+    print(f"llm-check ({HOSTED_PROVIDER}, model fingerprint {cfg.fingerprint}): sections "
+          + (", ".join(f"{k} {v}" for k, v in c["sections"].items()) or "none"))
+    print("rows: " + ", ".join(f"{k} {v}" for k, v in c["rows"].items()))
+    print(f"model records rejected by the verifier: {c['records_rejected_by_verifier']} (unit: "
+          f"{c['of_those_unit']}); malformed: {c['records_malformed']}")
+    print(f"model calls this run: {chk.calls} of at most {chk.max_calls}; replies read: "
+          f"{u['replies']} ({sum(cs.cached for cs in chk.sections)} from the cache); tokens "
+          f"from {u['replies_with_usage']} of {u['replies']} replies: input "
+          f"{u['input_tokens']}, output {u['output_tokens']}")
+    print(f"wrote {stem}.json and .md under {json_path.parent.name}/ (no candidate; nothing "
+          "applied; two extractors on one text, not a verification)")
+    failed = [o for o in res.outcomes if o.status in ("unreachable", "refused")]
+    if failed:
+        print(f"{len(failed)} enabled source(s) unreachable or refused: "
+              f"{', '.join(o.source.key for o in failed)}. Exit 4.")
+        return EXIT_PARTIAL
+    return EXIT_OK
+
+
 def run(args: argparse.Namespace, *, fetcher: PoliteFetcher | None = None,
         cache: Cache | None = None, llm_runner: Callable[..., Any] | None = None,
         connect: Callable[[], Any] | None = None, today: date | None = None,
         registry_path: Path = REGISTRY_PATH, log_path: Path = EXPERIMENT_LOG,
-        loop_lock: Path | None = None, inbox: LocalInbox | None = None) -> int:
+        loop_lock: Path | None = None, inbox: LocalInbox | None = None,
+        hosted_env: Mapping[str, str] | None = None,
+        hosted_send: Callable[..., Any] | None = None) -> int:
     import zoning_import    # call-time import: no cycle (ZI-01)
     today = today or date.today()
     try:
@@ -4265,6 +4950,14 @@ def run(args: argparse.Namespace, *, fetcher: PoliteFetcher | None = None,
     if registry_path == REGISTRY_PATH and registry_matches_head(registry_path) is False:
         print("warning: rules_sources.json differs from git HEAD (an uncommitted registry edit "
               "is in use)")
+    if getattr(args, "llm_check", False):
+        return run_llm_check(args, reg, fetcher=fetcher, cache=cache, today=today,
+                             registry_path=registry_path, log_path=log_path,
+                             loop_lock=loop_lock, inbox=inbox, hosted_env=hosted_env,
+                             hosted_send=hosted_send)
+    if getattr(args, "llm_check_local_files", False):
+        print("REFUSED: --llm-check-local-files only goes with --llm-check.")
+        return EXIT_REFUSED
     # Every output path, the derived ones included, is checked BEFORE any
     # network or database work (RS-06, F19).
     try:
@@ -4481,6 +5174,14 @@ def build_parser() -> argparse.ArgumentParser:
                     help="extract prose sections with the Claude CLI (no tools, fixed schema)")
     ap.add_argument("--assisted", metavar="FILE",
                     help="hand-written extraction records; verified like every other value")
+    ap.add_argument("--llm-check", action="store_true",
+                    help="compare a hosted model with the label_value parser on the same cut "
+                         "text; writes rules_out/llm_check.*, no candidate, applies nothing")
+    ap.add_argument("--llm-check-local-files", action="store_true",
+                    help="with --llm-check: also send sections of rules_inbox/ documents to the "
+                         "hosted model (check that the document's terms allow it)")
+    ap.add_argument("--llm-max-calls", type=int, default=HOSTED_DEFAULT_MAX_CALLS,
+                    help="with --llm-check: most model calls this run, retries included")
     ap.add_argument("--out", metavar="PATH", help="candidate path (default rules_out/)")
     ap.add_argument("--report", metavar="PATH", help="diff report path (default rules_out/)")
     ap.add_argument("--jurisdiction", action="append", choices=sorted(zoning.KNOWN_JURISDICTIONS))

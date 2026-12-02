@@ -706,7 +706,9 @@ class TermsBlockTests(InboxTest):
                 if isinstance(node, ast.Attribute) and node.attr in ("environ", "getenv") \
                         and isinstance(node.value, ast.Name) and node.value.id == "os":
                     env_funcs.add(fn.name)
-        self.assertEqual(env_funcs, {"loop_running", "_invoke"})
+        # hosted_config reads three named variables for --llm-check; none of them
+        # reaches the terms block (reviews/45_rules_llm_provider, LP-06).
+        self.assertEqual(env_funcs, {"loop_running", "_invoke", "hosted_config"})
         self.assertNotIn("getenv", src)
         env_consts = re.findall(r"os\.environ\.get\(\"([A-Z_]+)\"", src)
         self.assertEqual(env_consts, ["EXPERIMENT_LOOP_LOCK_PATH"])
