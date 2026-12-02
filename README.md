@@ -497,7 +497,9 @@ throttled call is tried once more after a short stated wait, nothing is
 retried after a timeout, and a refusal (400/401/403/404) stops the run. A
 live run still fetches every enabled source: narrow it with
 `--jurisdiction`. `--report` only chooses the folder, which inside the
-repository must be `rules_out/`; the cache keeps the model id, so do not
+repository must be `rules_out/` (or `rules_cache/`); a replay equals the
+live run's files byte for byte only when every asked section was answered
+and cached. The cache keeps the model id, so do not
 copy `rules_cache/llm/` into `reviews/`. With no key in the environment
 the request carries no credential (for a proxy that adds one); elsewhere
 that is one "not authorised" and the run stops. An HTTPS proxy that

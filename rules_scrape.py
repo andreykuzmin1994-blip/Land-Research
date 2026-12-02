@@ -4318,8 +4318,7 @@ CHECK_COMPARED = "compared"
 CHECK_STATUSES = ("agree with parser", "differ", "model missing", "model extra",
                   "model ambiguous", "model record rejected", "parser ambiguous")
 CHECK_UNIT_REASON = "number present with a different unit"
-_MD_UNTRUSTED = str.maketrans({"[": "\\[", "]": "\\]", "<": "&lt;", ">": "&gt;", "!": "\\!",
-                               "`": "\\`", "*": "\\*", "_": "\\_", "\u2028": " ", "\u2029": " "})
+_MD_UNTRUSTED = "\\|[]<>!*_~$:@.&`#"      # backslash first: each gets a backslash before it
 CHECK_HEADER = (
     "LLM CHECK - NOT a candidate and NOT a verification. Two extractors (the label_value "
     "parser and a hosted model) read the same cut text of the sources in rules_sources.json; "
@@ -4398,7 +4397,7 @@ def hosted_config(env: Mapping[str, str] | None = None,
     if not isinstance(region, str) or not _HOSTED_REGION_RE.fullmatch(region):
         raise Refused(f"{HOSTED_REGION_VAR} is missing or is not a region name")
     if not isinstance(model, str) or not _HOSTED_MODEL_RE.fullmatch(model) or ".." in model \
-            or model.lower().startswith("arn"):
+            or model.lower().startswith("arn:"):
         raise Refused(f"{HOSTED_MODEL_VAR} is missing or is not a plain model or "
                       "inference-profile id (no ARN)")
     if key is not None and (not isinstance(key, str) or not _HOSTED_KEY_RE.fullmatch(key)):
@@ -4675,8 +4674,12 @@ class HostedCheck:
         """(blob, why not). The blob is ALWAYS read back from the cache file,
         so a live run and its offline replay build on the same bytes."""
         key = hosted_cache_key(view, self.cfg)
-        p = self.cache.llm_path(key)
         cs = self.sections[-1]
+        try:
+            p = self.cache.llm_path(key)
+        except OSError:                     # before any call: nowhere to keep a reply
+            self.stopped = "the reply cache is not writable"
+            return None, "call failed (the reply cache is not writable)"
         if not p.exists():
             if self.offline:
                 return None, "not asked (offline, no cached reply)"
@@ -4689,7 +4692,11 @@ class HostedCheck:
                     "model_fingerprint": self.cfg.fingerprint,
                     "called_on": self.today.isoformat(), "reply": reply, "usage": usage}
             blob["sha256"] = self._blob_sha(blob)
-            safe_write(p, canonical_json(blob).encode("utf-8"))
+            try:
+                safe_write(p, canonical_json(blob).encode("utf-8"))
+            except OSError:                 # billed, and it cannot be kept: stop calling
+                self.stopped = "the reply cache is not writable"
+                return None, "call failed (the reply cache is not writable)"
         else:
             cs.cached = True
         try:
@@ -4863,9 +4870,12 @@ def build_check(res: ScrapeResult, chk: HostedCheck, current: Mapping[str, Any])
 
 
 def _md_untrusted(s: Any) -> str:
-    """_md, and no live Markdown or HTML from a model's text: links, images,
-    tags, emphasis and code spans are escaped (review F11)."""
-    return _md(s).translate(_MD_UNTRUSTED)
+    """A model's text for a table cell, with nothing live in it: one line,
+    and every character that starts a link, an autolink, an image, a tag,
+    emphasis, a code span or a cell break carries a backslash, the backslash
+    itself included (review F11, re-check N1)."""
+    t = sanitize(str(s)).replace("\n", " ").replace("\u2028", " ").replace("\u2029", " ")
+    return "".join("\\" + ch if ch in _MD_UNTRUSTED else ch for ch in t)
 
 
 def render_check(out: Mapping[str, Any]) -> str:
@@ -4980,9 +4990,11 @@ def run_llm_check(args: argparse.Namespace, reg: Registry, *, fetcher: PoliteFet
     out = build_check(res, chk, current)
     try:
         verify_registry_unchanged(reg, registry_path)
-        safe_write(json_path, (json.dumps(out, sort_keys=True, ensure_ascii=False, indent=2,
-                                          allow_nan=False) + "\n").encode("utf-8"))
-        safe_write(md_path, render_check(out).encode("utf-8"))
+        as_json = (json.dumps(out, sort_keys=True, ensure_ascii=False, indent=2,
+                              allow_nan=False) + "\n").encode("utf-8")
+        as_md = render_check(out).encode("utf-8")       # both rendered before either is written
+        safe_write(md_path, as_md)
+        safe_write(json_path, as_json)
     except Refused as exc:
         print(f"REFUSED: {exc}")
         return EXIT_REFUSED

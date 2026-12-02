@@ -279,11 +279,36 @@ class ComparisonTests(CheckCase):
         self.assertNotIn("\x1b", mp.read_text())
         self.assertNotIn("\\u001b", jp.read_text())
         md = mp.read_text()
-        self.assertIn("\\| \\[x\\](http://evil.example) 48 feet", md)    # pipe and link escaped
+        self.assertIn("\\| \\[x\\](http\\://evil\\.example) 48 feet", md)   # nothing live
         self.assertNotIn("[x](", md)
-        self.assertEqual(rs._md_untrusted("![i](u) <img src=x> `c` *b* _i_ a\u2028b"),
-                         "\\!\\[i\\](u) &lt;img src=x&gt; \\`c\\` \\*b\\* \\_i\\_ a b")
+        self.assertNotIn("http://", md)
+        for raw, safe in (("![i](u) <img src=x> `c` *b* _i_ a\u2028b",
+                           "\\!\\[i\\](u) \\<img src=x\\> \\`c\\` \\*b\\* \\_i\\_ a b"),
+                          ("\\[x\\](http://e.example)", "\\\\\\[x\\\\\\](http\\://e\\.example)"),
+                          ("a\\|b", "a\\\\\\|b"), ("www.e.example a@b.example", None),
+                          ("# h\n```\n~~~", "\\# h \\`\\`\\` \\~\\~\\~")):
+            got = rs._md_untrusted(raw)
+            if safe is not None:
+                self.assertEqual(got, safe)
+            # every special character is preceded by an odd run of backslashes
+            for m in re.finditer(r"(\\*)([|\[\]<>!*_~$:@.&`#])", got):
+                self.assertEqual(len(m.group(1)) % 2, 1, (raw, got))
         json.loads(jp.read_text(), parse_constant=lambda s: self.fail("NaN in the file"))
+
+    def test_an_accepted_quote_is_escaped_in_the_rows_table(self):  # re-check N1
+        pages = dict(PAGES)
+        pages[PAGE_URL] = CHECK_HTML.replace("<td>Maximum height</td>",
+                                             "<td>Maximum height [x](http://e.example)</td>")
+        reply = {"records": [{"district": "M-1", "field": "max_height_ft", "value": 48,
+                              "unit": "ft",
+                              "quote": "Maximum height [x](http://e.example) | 48 feet"}]}
+        self.go(send=FakeSend(lambda b: (200, "", converse(reply))), pages=pages)
+        out = json.loads(self.files()[0].read_text())
+        row = next(r for r in out["rows"] if r["field"] == "max_height_ft" and r["district"] == "M-1")
+        self.assertEqual((row["status"], row["model_verifier"]), ("agree with parser", "accepted"))
+        md = self.files()[1].read_text()
+        self.assertIn("Maximum height \\[x\\](http\\://e\\.example) \\| 48 feet", md)
+        self.assertNotIn("](http://", md)
 
     def test_usage_must_be_sane_or_is_unknown(self):  # LP-33
         for bad in (-1, 10 ** 9, "12", True, 1.5, None):
@@ -338,11 +363,46 @@ class IsolationTests(CheckCase):
         _, console, _ = self.go(send=FakeSend(script))
         self.assertIn("billed this run (every reply, failed and cut ones included): 2 repl(ies), "
                       "input 5900, output 16484 tokens", console)
-        self.assertIn("llm-check: first model call of this run (at most 8;", console)
+        self.assertEqual(console.count("llm-check: first model call of this run (at most 8;"), 1)
+        self.assertNotIn("without usage figures", console)
         out = json.loads(self.files()[0].read_text())
         self.assertEqual(out["usage"], {"replies": 1, "replies_with_usage": 1,
                                         "input_tokens": 900, "output_tokens": 100})
         self.assertNotIn("16484", self.files()[1].read_text())
+        shutil.rmtree(self.tmp / "cache" / "llm")
+        _, console, _ = self.go(send=FakeSend(lambda b: (200, "", converse(M2_REPLY,
+                                                                              usage=("x", 1)))))
+        self.assertIn("2 repl(ies), input 0, output 0 tokens; 2 without usage figures", console)
+
+    def test_scrape_refusal_and_unwritable_cache_are_not_tracebacks(self):  # F12, re-check N2
+        with mock.patch.object(rs, "scrape", side_effect=rs.Refused("cache path is a symlink")):
+            code, console, _ = self.go(send=FakeSend(by_district))
+        self.assertEqual(code, rs.EXIT_REFUSED)
+        self.assertIn("REFUSED: cache path is a symlink", console)
+        real = rs.safe_write
+
+        def full_disk(path, data):
+            if Path(path).parent.name == "llm":
+                raise OSError(28, "No space left on device")
+            return real(path, data)
+        send = FakeSend(by_district)
+        with mock.patch.object(rs, "safe_write", full_disk):
+            code, _, _ = self.go(send=send)
+        self.assertEqual((code, len(send.calls)), (rs.EXIT_OK, 1))      # one billed, then stop
+        out = json.loads(self.files()[0].read_text())
+        self.assertEqual([s["status"] for s in out["sections"] if s["source"] == "lab"],
+                         ["call failed (the reply cache is not writable)",
+                          "not asked (the reply cache is not writable)"])
+        shutil.rmtree(self.tmp / "cache")
+        (self.tmp / "cache").mkdir()
+        (self.tmp / "cache" / "llm").write_text("a file where the folder should be")
+        send = FakeSend(by_district)
+        f, _, _ = fetcher(routes_for(PAGES))
+        chk = rs.HostedCheck(self.cache, rs.hosted_config(ENV), offline=False, send=send)
+        reg = registry_obj(check_registry())
+        chk.ask(section(reg, "lab", "m1", CHECK_HTML), reg)
+        self.assertEqual((send.calls, chk.sections[0].status),
+                         ([], "call failed (the reply cache is not writable)"))
 
     def test_unwritable_report_folder_is_a_refusal_not_a_traceback(self):  # review F12
         p = self.write_registry(check_registry())
@@ -429,7 +489,7 @@ class ConfigTests(CheckCase):
                 c = self.refused(dict(ENV, **{rs.HOSTED_REGION_VAR: region}), region or "\0")
                 self.assertIn(rs.HOSTED_REGION_VAR, c)
         for model in ("a/b", "a?b", "a#b", "a%2fb", "a..b", "..", "a b", "a\n", "",
-                      "arn:aws:bedrock:us-east-1:123456789012:inference-profile/x", "arnold",
+                      "arn:aws:bedrock:us-east-1:123456789012:inference-profile/x", "arn:x",
                       "x" * 101, "-a", ":a", "a:b/c", "a\\b", "a%3Ab"):
             with self.subTest(model=model):
                 c = self.refused(dict(ENV, **{rs.HOSTED_MODEL_VAR: model}), model or "\0")
@@ -641,6 +701,10 @@ class FailureTests(CheckCase):
             "record is a list": (converse('{"records": [[1]]}'), "reply rejected (a record"),
             "13 keys": (converse({"records": [{f"k{i}": 1 for i in range(13)}]}),
                         "reply rejected (a record"),
+            "long key": (converse({"records": [{"k" * 4001: 1}]}),
+                         "reply rejected (a string is too long)"),
+            "surrogate key": (converse('{"records": [{"a\\ud800": 1}]}'),
+                              "reply rejected (a string is not valid"),
         })
         self.assertIn('"value": 50,', good)
         for name, (raw, text) in cases.items():
@@ -656,8 +720,9 @@ class FailureTests(CheckCase):
         blob = next((self.tmp / "cache" / "llm").glob("*")).read_text()
         self.assertNotIn("thinking", blob)
         self.assertEqual(rs.reply_shape_problem({"records": M2_REPLY["records"] * 60}), "")
-        self.assertEqual(rs.HOSTED_MAX_TOKENS, 16_384)
-        self.assertGreaterEqual(rs.HOSTED_READ_TIMEOUT_S, 120)
+        self.assertEqual((rs.HOSTED_MAX_TOKENS, rs.HOSTED_CONNECT_TIMEOUT_S,
+                          rs.HOSTED_READ_TIMEOUT_S, rs.HOSTED_DEADLINE_S, rs.HOSTED_REPLY_MAX),
+                         (16_384, 10, 150, 240, 256_000))
         self.assertIsNone(rs.strict_json("NaN"))
         self.assertIsNone(rs.strict_json("-Infinity"))
 
@@ -738,6 +803,13 @@ class GateTests(CheckCase):
         send = FakeSend(by_district)
         p = self.write_registry(check_registry())
         f, http, _ = fetcher(routes_for(PAGES))
+
+        def sweep():                    # were the guard to regress, leave nothing in the repo
+            for d in (REPO_ROOT, REPO_ROOT / "tests", REPO_ROOT / "reviews" / "23_rules_scraper",
+                      REPO_ROOT / "reviews" / "45_rules_llm_provider"):
+                for stray in d.glob("llm_check.bedrock.*"):
+                    stray.unlink()
+        self.addCleanup(sweep)
         for report in (REPO_ROOT / "reviews" / "45_rules_llm_provider" / "x.md",
                        REPO_ROOT / "reviews" / "23_rules_scraper" / "x.md",    # tracked folder
                        REPO_ROOT / "tests" / "x.md", REPO_ROOT / "x.md"):
