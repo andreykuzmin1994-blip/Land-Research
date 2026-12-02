@@ -473,7 +473,11 @@ writes `rules_out/llm_check.<provider>.<fingerprint>.json` and `.md`: per
 section, district and field the parser's value, the model's, the value on
 file in `zoning_rules.json`, and one of "agree with parser", "differ",
 "model missing", "model extra", "model ambiguous", "model record
-rejected"; plus the tokens each reply used. It writes no candidate and
+rejected", "parser ambiguous"; plus the tokens each reply used. Each
+section reads "compared", "not compared (parser ...)", "not asked (...)",
+"call failed (...)" or "reply rejected (...)"; a failed section is asked,
+and billed, again on the next live run. The console also prints what the
+run was billed, failed and cut replies included. It writes no candidate and
 applies nothing; agreement means two extractors read the text the same
 way, not that the value is right, and label lines are the easy case (it
 says nothing about prose). To compare two models, run it once per model id:
@@ -488,8 +492,16 @@ sent only when its host's terms are reviewed in the registry or
 `--allow-unreviewed-terms` is given, and a `rules_inbox/` document only
 with `--llm-check-local-files`: sending text to a model provider is a use
 of that text, so check the terms first. `--llm-max-calls` (default 8)
-bounds the calls of one run. An HTTPS proxy that inspects traffic sees the
-key and the text. The robots.txt rule for AI agents covers one vendor's
+bounds the calls of one run; each asks for up to 16,384 output tokens, a
+throttled call is tried once more after a short stated wait, nothing is
+retried after a timeout, and a refusal (400/401/403/404) stops the run. A
+live run still fetches every enabled source: narrow it with
+`--jurisdiction`. `--report` only chooses the folder, which inside the
+repository must be `rules_out/`; the cache keeps the model id, so do not
+copy `rules_cache/llm/` into `reviews/`. With no key in the environment
+the request carries no credential (for a proxy that adds one); elsewhere
+that is one "not authorised" and the run stops. An HTTPS proxy that
+inspects traffic sees the key and the text. The robots.txt rule for AI agents covers one vendor's
 crawler names today; whether another vendor's model may read a page is an
 operator decision recorded in the review.
 

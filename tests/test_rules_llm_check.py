@@ -278,7 +278,11 @@ class ComparisonTests(CheckCase):
         jp, mp = self.files()
         self.assertNotIn("\x1b", mp.read_text())
         self.assertNotIn("\\u001b", jp.read_text())
-        self.assertIn("\\| [x](http://evil.example) 48 feet", mp.read_text())    # pipe escaped
+        md = mp.read_text()
+        self.assertIn("\\| \\[x\\](http://evil.example) 48 feet", md)    # pipe and link escaped
+        self.assertNotIn("[x](", md)
+        self.assertEqual(rs._md_untrusted("![i](u) <img src=x> `c` *b* _i_ a\u2028b"),
+                         "\\!\\[i\\](u) &lt;img src=x&gt; \\`c\\` \\*b\\* \\_i\\_ a b")
         json.loads(jp.read_text(), parse_constant=lambda s: self.fail("NaN in the file"))
 
     def test_usage_must_be_sane_or_is_unknown(self):  # LP-33
@@ -298,6 +302,62 @@ class ComparisonTests(CheckCase):
         self.assertEqual(out["called_on"], {"first": "2026-12-02", "last": "2026-12-09"})
 
 
+class IsolationTests(CheckCase):
+    def test_model_records_never_reach_the_scrape_result(self):  # LP-25
+        reg = registry_obj(check_registry())
+
+        def scrape(check):
+            f, _, _ = fetcher(routes_for(PAGES))
+            cache = rs.Cache(self.tmp / ("c1" if check else "c0"))
+            return rs.scrape(reg, fetcher=f, cache=cache, offline=False, check=check)
+        plain = scrape(None)
+        chk = rs.HostedCheck(rs.Cache(self.tmp / "c1"), rs.hosted_config(ENV), offline=False,
+                             send=FakeSend(by_district))
+        with contextlib.redirect_stdout(io.StringIO()):
+            res = scrape(chk)
+        self.assertTrue(any(v.outcome != "rejected" for cs in chk.sections for _r, v in cs.records))
+        self.assertEqual({e.record.extractor for e in res.emitted + res.rejected},
+                         {"deterministic"})
+        key = lambda e: (e.record.source_key, e.record.section_id, e.record.district,  # noqa: E731
+                         e.record.field, e.record.value)
+        self.assertEqual(sorted(map(key, res.emitted)), sorted(map(key, plain.emitted)))
+        self.assertEqual(len(res.rejected), len(plain.rejected))
+
+    def test_registry_edited_during_the_run_writes_nothing(self):  # RS-28 kept in check mode
+        def send(body):
+            reg_path = self.tmp / "rules_sources.json"
+            reg_path.write_text(reg_path.read_text() + " ")
+            return by_district(body)
+        code, console, _ = self.go(send=FakeSend(send))
+        self.assertEqual(code, rs.EXIT_REFUSED)
+        self.assertFalse(any(p.exists() for p in self.files()))
+
+    def test_billed_tokens_include_failed_replies_console_only(self):  # LP-33, review F6
+        script = [(200, "", converse(M1_REPLY, usage=(5000, 16384), stop="max_tokens")),
+                  (200, "", converse(M2_REPLY, usage=(900, 100)))]
+        _, console, _ = self.go(send=FakeSend(script))
+        self.assertIn("billed this run (every reply, failed and cut ones included): 2 repl(ies), "
+                      "input 5900, output 16484 tokens", console)
+        self.assertIn("llm-check: first model call of this run (at most 8;", console)
+        out = json.loads(self.files()[0].read_text())
+        self.assertEqual(out["usage"], {"replies": 1, "replies_with_usage": 1,
+                                        "input_tokens": 900, "output_tokens": 100})
+        self.assertNotIn("16484", self.files()[1].read_text())
+
+    def test_unwritable_report_folder_is_a_refusal_not_a_traceback(self):  # review F12
+        p = self.write_registry(check_registry())
+        f, _, _ = fetcher(routes_for(PAGES))
+        a = rs.build_parser().parse_args(["--llm-check", "--report", "/proc/x.md"])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = rs.run(a, fetcher=f, cache=self.cache, registry_path=p,
+                          loop_lock=self.tmp / "nolock", hosted_env=ENV,
+                          hosted_send=FakeSend(by_district), log_path=self.tmp / "no.tsv")
+        self.assertEqual(code, rs.EXIT_REFUSED)
+        self.assertIn("could not be written", out.getvalue())
+        self.assertEqual(len(list((self.tmp / "cache" / "llm").glob("*"))), 2)   # replies kept
+
+
 class RequestTests(CheckCase):
     def test_body_is_pinned_and_holds_only_the_section(self):  # LP-05, LP-10, LP-14, LP-26
         send = FakeSend(by_district)
@@ -307,7 +367,9 @@ class RequestTests(CheckCase):
                               f"{FAKE_MODEL}/converse")
         self.assertEqual(key, MARKER)
         body = json.loads(payload)
-        self.assertEqual(tuple(sorted(body)), rs.HOSTED_BODY_KEYS)
+        self.assertEqual(sorted(body), ["inferenceConfig", "messages", "outputConfig", "system"])
+        self.assertEqual(rs.HOSTED_BODY_KEYS, ("inferenceConfig", "messages", "outputConfig",
+                                               "system"))
         self.assertEqual(body["system"], [{"text": rs.LLM_SYSTEM_PROMPT}])
         self.assertEqual(body["inferenceConfig"], {"maxTokens": rs.HOSTED_MAX_TOKENS})
         text = body["messages"][0]["content"][0]["text"]
@@ -368,10 +430,24 @@ class ConfigTests(CheckCase):
                 self.assertIn(rs.HOSTED_REGION_VAR, c)
         for model in ("a/b", "a?b", "a#b", "a%2fb", "a..b", "..", "a b", "a\n", "",
                       "arn:aws:bedrock:us-east-1:123456789012:inference-profile/x", "arnold",
-                      "x" * 101, "-a", "a:b"):
+                      "x" * 101, "-a", ":a", "a:b/c", "a\\b", "a%3Ab"):
             with self.subTest(model=model):
                 c = self.refused(dict(ENV, **{rs.HOSTED_MODEL_VAR: model}), model or "\0")
                 self.assertIn(rs.HOSTED_MODEL_VAR, c)
+
+    def test_region_shape_and_version_suffix(self):  # LP-03, review F4
+        for region in ("us-east-12", "us.east-1", "us-east-1a", "us-east", "u-east-1"):
+            with self.assertRaises(rs.Refused):
+                rs.hosted_config(dict(ENV, **{rs.HOSTED_REGION_VAR: region}))
+        for region in ("us-east-1", "eu-central-2", "ap-southeast-7", "us-gov-west-1"):
+            self.assertEqual(rs.hosted_config(dict(ENV, **{rs.HOSTED_REGION_VAR: region})).region,
+                             region)
+        self.assertEqual(rs.hosted_url("eu-west-3", "fake.vendor.model-v1:0"),
+                         "https://bedrock-runtime.eu-west-3.amazonaws.com/model/"
+                         "fake.vendor.model-v1%3A0/converse")
+        for region, model in (("us-east-1", "a/b"), ("us-east-1.x", "a"), ("x@y#", "a")):
+            with self.assertRaises(rs.Refused):
+                rs.hosted_url(region, model)
 
     def test_key_shape_checked_and_never_echoed(self):  # LP-01
         for key in (MARKER + "\n", MARKER + "\r", "MARKER KEY0123456789abcdef", MARKER + "é",
@@ -412,20 +488,24 @@ class ConfigTests(CheckCase):
         assisted = self.tmp / "a.json"
         assisted.write_text(json.dumps({"extractor": "assisted", "records": []}))
         for extra in (("--flags",), ("--watch",), ("--llm",), ("--assisted", str(assisted)),
-                      ("--out", str(self.tmp / "cand.json")), ("--llm-max-calls", "-1")):
+                      ("--out", str(self.tmp / "cand.json")), ("--llm-max-calls", "-1"),
+                      ("--no-open-run-check",), ("--local-db-only",)):
             with self.subTest(extra=extra):
                 send = FakeSend([])
                 code, _, http = self.go(*extra, send=send)
                 self.assertEqual((code, send.calls, http.calls), (rs.EXIT_REFUSED, [], []))
         p = self.write_registry(check_registry())
-        a = rs.build_parser().parse_args(["--llm-check-local-files", "--out",
-                                          str(self.tmp / "c.json"), "--report",
-                                          str(self.tmp / "r.md")])
-        f, http, _ = fetcher(routes_for(PAGES))
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(rs.run(a, fetcher=f, cache=self.cache, registry_path=p,
-                                    loop_lock=self.tmp / "nolock"), rs.EXIT_REFUSED)
-        self.assertEqual(http.calls, [])
+        for alone in (("--llm-check-local-files",), ("--llm-max-calls", "3"),
+                      ("--llm-max-calls", "-5")):
+            a = rs.build_parser().parse_args([*alone, "--out", str(self.tmp / "c.json"),
+                                              "--report", str(self.tmp / "r.md")])
+            f, http, _ = fetcher(routes_for(PAGES))
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(rs.run(a, fetcher=f, cache=self.cache, registry_path=p,
+                                        loop_lock=self.tmp / "nolock"), rs.EXIT_REFUSED, alone)
+            self.assertEqual(http.calls, [])
+        self.assertIsNone(rs.build_parser().parse_args([]).llm_max_calls)
+        self.assertEqual(rs.HOSTED_DEFAULT_MAX_CALLS, 8)
 
     def test_no_option_takes_a_key(self):  # LP-09
         for action in rs.build_parser()._actions:
@@ -472,14 +552,17 @@ class FailureTests(CheckCase):
         send = FakeSend(script)
         chk = rs.HostedCheck(self.cache, rs.hosted_config(ENV), offline=False, send=send,
                              sleep=sleeps.append, today=date(2026, 12, 2), **kw)
-        chk.ask(sec, reg)
+        with contextlib.redirect_stdout(io.StringIO()):
+            chk.ask(sec, reg)
         return chk, send, sleeps
 
     def test_retry_only_after_a_short_named_wait(self):  # LP-36
         ok = (200, "", converse(M2_REPLY))
         chk, send, sleeps = self.unit([(429, "2", b""), ok])
-        self.assertEqual((len(send.calls), sleeps, chk.sections[0].status),
-                         (2, [2.0], rs.CHECK_COMPARED))
+        self.assertEqual((len(send.calls), sleeps, chk.sections[0].status, chk.calls),
+                         (2, [2.0], rs.CHECK_COMPARED, 2))
+        self.assertEqual(rs.HOSTED_RETRY_STATUSES, (429, 503))
+        self.assertEqual(rs.HOSTED_STOPPING_STATUSES, (400, 401, 403, 404))
         for first in ((429, "", b""), (429, "3600", b""), (503, "soon", b""), (429, "-1", b""),
                       (429, "nan", b"")):
             shutil.rmtree(self.tmp / "cache", ignore_errors=True)
@@ -491,7 +574,10 @@ class FailureTests(CheckCase):
         self.assertEqual((len(send.calls), chk.sections[0].status), (2, "call failed (throttled)"))
         for script, text in (([TimeoutError("t")], "call failed (TimeoutError)"),
                              ([(302, "", b"")], "call failed (redirect refused)"),
+                             ([(302, "1", b"")], "call failed (redirect refused)"),
                              ([(500, "", b"")], "call failed (http error)"),
+                             ([(500, "1", b"")], "call failed (http error)"),
+                             ([(502, "1", b"")], "call failed (http error)"),
                              ([(-1, "", b"")], "call failed (reply too large or too slow)")):
             shutil.rmtree(self.tmp / "cache", ignore_errors=True)
             chk, send, _ = self.unit(script + [ok])
@@ -505,8 +591,13 @@ class FailureTests(CheckCase):
         st = [s["status"] for s in out["sections"] if s["source"] == "lab"]
         self.assertEqual(st, [rs.CHECK_COMPARED, "not asked (model-call budget spent)"])
         self.assertIn("model calls this run: 1 of at most 1", console)
-        chk, send, _ = self.unit([(429, "1", b""), (200, "", converse(M2_REPLY))], max_calls=1)
-        self.assertEqual(len(send.calls), 1)        # the retry counts against the budget
+        chk, send, sleeps = self.unit([(429, "1", b""), (200, "", converse(M2_REPLY))],
+                                      max_calls=1)
+        self.assertEqual((len(send.calls), sleeps, chk.sections[0].status),
+                         (1, [], "call failed (throttled)"))    # the retry counts; no wait
+        chk, send, _ = self.unit([(429, "1", b""), (200, "", converse(M2_REPLY))], max_calls=2)
+        self.assertEqual((len(send.calls), chk.calls, chk.sections[0].status),
+                         (2, 2, rs.CHECK_COMPARED))
 
     def test_hostile_replies_rejected_not_cached(self):  # LP-13, LP-14, LP-15
         good = json.dumps(M2_REPLY)
@@ -533,6 +624,24 @@ class FailureTests(CheckCase):
             "filtered": (converse(M2_REPLY, stop="content_filtered"), "call failed (the model"),
             "no stop": (json.dumps({"output": {}}).encode(), "call failed (the model"),
         }
+        nest = lambda n: "[" * n + "]" * n      # noqa: E731
+        bad_rec = lambda v: converse(good.replace('"M-2"', v, 1))      # noqa: E731
+        cases.update({
+            "district is a list": (bad_rec('["M-2"]'), "reply rejected (a record is not a flat"),
+            "district is an object": (bad_rec('{"a": 1}'), "reply rejected (a record is not a"),
+            "lone surrogate": (bad_rec('"a\\ud800b"'), "reply rejected (a string is not valid"),
+            "depth 1000": (bad_rec(nest(1000)), "reply rejected"),
+            "depth 5000": (bad_rec(nest(5000)), "reply rejected"),
+            "long string": (bad_rec('"' + "x" * 5000 + '"'), "reply rejected (a string is too"),
+            "extra top key": (converse('{"records": [], "status": "verified"}'),
+                              "reply rejected (not exactly a records list)"),
+            "records null": (converse('{"records": null}'), "reply rejected (not exactly"),
+            "61 records": (converse({"records": M2_REPLY["records"] * 61}),
+                           "reply rejected (more than 60 records)"),
+            "record is a list": (converse('{"records": [[1]]}'), "reply rejected (a record"),
+            "13 keys": (converse({"records": [{f"k{i}": 1 for i in range(13)}]}),
+                        "reply rejected (a record"),
+        })
         self.assertIn('"value": 50,', good)
         for name, (raw, text) in cases.items():
             with self.subTest(case=name):
@@ -546,6 +655,9 @@ class FailureTests(CheckCase):
         self.assertEqual(chk.sections[0].status, rs.CHECK_COMPARED)
         blob = next((self.tmp / "cache" / "llm").glob("*")).read_text()
         self.assertNotIn("thinking", blob)
+        self.assertEqual(rs.reply_shape_problem({"records": M2_REPLY["records"] * 60}), "")
+        self.assertEqual(rs.HOSTED_MAX_TOKENS, 16_384)
+        self.assertGreaterEqual(rs.HOSTED_READ_TIMEOUT_S, 120)
         self.assertIsNone(rs.strict_json("NaN"))
         self.assertIsNone(rs.strict_json("-Infinity"))
 
@@ -564,6 +676,11 @@ class GateTests(CheckCase):
         send = FakeSend(by_district)
         self.go("--allow-unreviewed-terms", send=send, reg=check_registry(reviewed=False))
         self.assertEqual(len(send.calls), 2)
+        # The gate comes before the cache: with both replies cached and no flag,
+        # nothing is compared either.
+        self.go("--offline", reg=check_registry(reviewed=False))
+        out = json.loads(self.files()[0].read_text())
+        self.assertEqual({s["status"] for s in out["sections"] if s["source"] == "lab"}, st)
 
     def test_local_files_and_blocked_hosts(self):  # LP-10
         reg = registry_obj(check_registry())
@@ -622,6 +739,7 @@ class GateTests(CheckCase):
         p = self.write_registry(check_registry())
         f, http, _ = fetcher(routes_for(PAGES))
         for report in (REPO_ROOT / "reviews" / "45_rules_llm_provider" / "x.md",
+                       REPO_ROOT / "reviews" / "23_rules_scraper" / "x.md",    # tracked folder
                        REPO_ROOT / "tests" / "x.md", REPO_ROOT / "x.md"):
             a = rs.build_parser().parse_args(["--llm-check", "--report", str(report)])
             with contextlib.redirect_stdout(io.StringIO()):
@@ -710,6 +828,25 @@ class CacheTests(CheckCase):
         self.assertEqual({s["status"] for s in out["sections"] if s["source"] == "lab"},
                          {"call failed (cache entry failed its integrity check)"})
         self.assertEqual(send.calls, [])
+
+    def test_rehashed_blob_with_bad_content_fails(self):  # review F15
+        for edit in (lambda b: b["usage"].update(input=float("nan")),
+                     lambda b: b.update(called_on="2026-99-99"),
+                     lambda b: b.update(called_on="２０２６-12-02"),
+                     lambda b: b["reply"]["records"].append([1]),
+                     lambda b: b.update(extra=1)):
+            shutil.rmtree(self.tmp / "cache", ignore_errors=True)
+            self.go(send=FakeSend(by_district))
+            for p in (self.tmp / "cache" / "llm").glob("*"):
+                blob = json.loads(p.read_text())
+                edit(blob)
+                blob["sha256"] = rs.HostedCheck._blob_sha(blob)
+                p.write_text(json.dumps(blob))
+            code, _, _ = self.go("--offline")
+            self.assertEqual(code, rs.EXIT_OK)
+            out = json.loads(self.files()[0].read_text())
+            self.assertEqual({s["status"] for s in out["sections"] if s["source"] == "lab"},
+                             {"call failed (cache entry failed its integrity check)"})
 
     def test_cli_path_goldens(self):  # LP-21 (values taken from the commit before this change)
         reg = registry_obj()

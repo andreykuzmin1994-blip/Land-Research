@@ -57,7 +57,7 @@ _INLINE_ASSIGNMENT = re.compile(
 _PASSWORD_PARAMS = ("PASSWORD", "SSLPASSWORD")
 # Bare prefixes only (no example tokens), plus PEM private-key headers.
 _TOKEN = re.compile(
-    r"(?<![A-Za-z0-9])(?:sk-ant-|ghp_|gho_|github_pat_|xox[abposr]-|AKIA|eyJ)"
+    r"(?<![A-Za-z0-9])(?:sk-ant-|ghp_|gho_|github_pat_|xox[abposr]-|AKIA|eyJ|ABSK|bedrock-api-key-)"
     r"[A-Za-z0-9_\-]{8,}"
     r"|-----BEGIN [A-Z ]*PRIVATE KEY")
 # Only names like this are ever echoed (a malformed line's "name" can be

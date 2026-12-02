@@ -435,6 +435,18 @@ class TestCheckerNoLeakChannels(_LeakAssertions):
         self.assertFlagged(rc, out, line=API_LINE + 1)
         self.assertNoLeak(out, key, rand)
 
+    def test_hosted_model_key_shapes_fail_anywhere(self) -> None:
+        # reviews/45_rules_llm_provider, LP-08: the two variables beside the
+        # key are not secret-like names, so only the shape can catch a key
+        # pasted under them or in a comment.
+        rand = uuid.uuid4().hex + uuid.uuid4().hex
+        for key in ("AB" + "SK" + rand, "bedrock-" + "api-key-" + rand):
+            for line in ("# note: " + key, "RULES_LLM_BEDROCK_MODEL=" + key,
+                         "RULES_LLM_BEDROCK_REGION=" + key):
+                rc, out = _run_checker(_template(extra=[line]))
+                self.assertFlagged(rc, out, line=API_LINE + 1)
+                self.assertNoLeak(out, key, rand)
+
     def test_private_key_block_fails(self) -> None:
         rand = uuid.uuid4().hex
         block = ["-----" + "BEGIN PRIVATE KEY" + "-----", "MII" + rand,
