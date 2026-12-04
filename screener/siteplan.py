@@ -230,11 +230,15 @@ MARKET_CROSS_DEPTHS = (470, 600)
 # each holding DOORS_PER_BAY dock doors between its columns; across the
 # depth a SPEED_BAY_FT staging bay stands at each dock wall with equal
 # bays between. So a length is a whole number of bays (not a 20 ft step)
-# and a depth is speed bays + whole bays. From spec sheets and dimensioned
-# plans of about a dozen Georgia buildings read on 2026-12-04 (not a
-# survey): 52, 54 or 56 ft along the wall (wider with clear height; never
-# 50), 60 ft speed bays, 40 to 55 ft between (most often 50), lengths that
-# are exact multiples of the bay.
+# and a depth is speed bays + whole bays. From a web search on 2026-12-04
+# of spec sheets and plans of about a dozen buildings, most in Georgia,
+# several seen only as search-result text (not a survey; SITE_PLANNING.md
+# says how strong each point is): 52, 54 or 56 ft along the wall (tending
+# wider with clear height; 50 ft in no building that could be checked),
+# 60 ft speed bays (62 and 70 ft on two very large cross-docks), 40 to
+# 55 ft between (most often 50), and lengths that are exact multiples of
+# the bay in the five plans opened (two more, from search text, are 6 ft
+# short). Four doors to a bay is from one trade article.
 # - A designer picks the bay to suit the site: a length may be whole bays
 #   of any width in BAYS_ALONG_FT.
 # - GRID_REAR_DEPTHS replaces the market list's 190, 230 and 270 ft (no
@@ -1093,15 +1097,26 @@ def variants(grid: bool = False) -> list[dict[str, Any]]:
 
 
 def length_range(v: dict[str, Any], grid: bool = False) -> tuple[int, int]:
-    """(shortest, longest) length tried. grid=True: the limits themselves,
-    not rounded to 20 ft (fit_variant tries the whole bays between them)."""
+    """(shortest, longest) length tried. grid=True (fit_variant tries the
+    whole bays between them): the longest is the limit itself, not rounded
+    to 20 ft; the shortest is the longest whole-bay length not above the
+    limit as it was before the grid, so the smallest building of a depth
+    is never longer than it was (240 ft at 160 deep became 224 ft, not
+    260 ft: reviews/46 F2). A market building of the operator prototype's
+    own depth starts above the prototype's longest: inside its range the
+    building is the operator's, under the operator's name (F1)."""
     D = v["D"]
     k = 1.6 if D <= (GRID_SHALLOW_MAX_D if grid else SHALLOW_MAX_D) else 2.0
-    if grid:
-        return v["Lrange"] if v["operator"] else (math.ceil(max(220, k * D)), math.floor(min(1600, 4.5 * D)))
     if v["operator"]:
         return v["Lrange"]
-    return max(220, int(k * D) // 20 * 20), min(1600, int(4.5 * D) // 20 * 20)
+    lo = max(220, int(k * D) // 20 * 20)
+    if not grid:
+        return lo, min(1600, int(4.5 * D) // 20 * 20)
+    lo = max(grid_lengths(lo - max(BAYS_ALONG_FT), lo), default=lo)
+    pr = sitefit.PROTOTYPES.get(v["type"]) if v["type"] in PLANNER_PROTOTYPES else None
+    if pr and int(pr["W"]) == D:
+        lo = max(lo, int(pr["L"]) + 1)
+    return lo, math.floor(min(1600, 4.5 * D))
 
 
 def car_rows_layout(r: int) -> tuple[list[float], float]:

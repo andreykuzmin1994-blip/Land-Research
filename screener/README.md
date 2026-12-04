@@ -945,8 +945,11 @@ How to read a plan:
   the columns. `building.grid` in `plans.json` and a "Column grid" row
   on the sheet say which grid; the sheet draws the column lines. The
   operator's prototypes take the whole bays inside their length range
-  (624 of 640 ft, 988 of 1,000 ft at most). See `SITE_PLANNING.md` §
-  "The structural grid".
+  (416 to 624 ft of 400 to 640; 616 to 988 ft of 600 to 1,000). The
+  smallest building drawn is 224 x 160 ft (it was 240 x 160). The grid
+  does not make plans larger: on the review sites the total floor area
+  is about the same and single sites move up to 16% either way. See
+  `SITE_PLANNING.md` § "The structural grid".
 - **Use the land** (since 2026-11-20, reviews/44; default behaviour
   only). The larger layouts the search rejected are finished once more
   with what an engineer would add: a car drive across the layout's own

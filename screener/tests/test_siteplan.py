@@ -302,11 +302,21 @@ class StructuralGrid(Offline):
         # an operator prototype keeps its own range: the whole bays inside 400 to 640 ft and 600 to 1,000 ft
         self.assertEqual((sp.grid_lengths(400, 640)[0], sp.grid_lengths(400, 640)[-1]), (416, 624))
         self.assertEqual((sp.grid_lengths(600, 1000)[0], sp.grid_lengths(600, 1000)[-1]), (616, 988))
-        # the limits are the market list's (length over depth 2.0 to 4.5; 1.6 for the two shallow depths), not rounded to 20 ft
-        self.assertEqual(sp.length_range({"type": "rear", "D": 160, "operator": False}, True), (256, 720))
-        self.assertEqual(sp.length_range({"type": "rear", "D": 195, "operator": False}, True), (312, 877))
-        self.assertEqual(sp.length_range({"type": "rear", "D": 240, "operator": False}, True), (480, 1080))
-        self.assertEqual(sp.length_range({"type": "cross", "D": 600, "operator": False}, True), (1200, 1600))
+        # the limits are the market list's (length over depth 4.5 at most; from 1.6 for the two shallow depths, 2.0 for the rest).
+        # The longest is the limit itself; the shortest is the whole-bay length at or just under the limit as it was
+        # before the grid, so no depth's smallest building grew (review 46/02 F2: 240 ft at 160 deep had become 260 ft)
+        self.assertEqual(sp.length_range({"type": "rear", "D": 160, "operator": False}, True), (224, 720))
+        self.assertEqual(sp.length_range({"type": "rear", "D": 195, "operator": False}, True), (280, 877))
+        self.assertEqual(sp.length_range({"type": "rear", "D": 240, "operator": False}, True), (468, 1080))
+        self.assertEqual(sp.length_range({"type": "rear", "D": 280, "operator": False}, True), (560, 1260))
+        self.assertEqual(sp.length_range({"type": "rear", "D": 310, "operator": False}, True), (616, 1395))
+        self.assertEqual(sp.length_range({"type": "cross", "D": 470, "operator": False}, True), (936, 1600))
+        self.assertEqual(sp.length_range({"type": "cross", "D": 600, "operator": False}, True), (1196, 1600))
+        for v in sp.variants(True):
+            if not v["operator"] and v["D"] != 260:
+                old = max(220, int((1.6 if v["D"] <= 195 else 2.0) * v["D"]) // 20 * 20)
+                lo = sp.length_range(v, True)[0]
+                self.assertTrue(old - 56 < lo <= old, (v["name"], lo, old))
         self.assertEqual(sp.grid_lengths(500, 510), [504])
         self.assertEqual(sp.grid_lengths(505, 510), [])
 
@@ -314,10 +324,19 @@ class StructuralGrid(Offline):
         self.assertEqual(sorted({v["D"] for v in sp.variants(True) if v["type"] == "rear"}), [160, 195, 240, 260, 280, 310])
         self.assertEqual(sorted({v["D"] for v in sp.variants(True) if v["type"] == "cross"}), [470, 520, 600])
         self.assertEqual(len(sp.variants(True)), 32)
-        # the operator's rear-load stands beside a market building of its depth, each with its own lengths
+        # the operator's rear-load stands beside a market building of its depth, each with its own lengths:
+        # the market one starts above the operator's longest, so a building inside the operator's range is
+        # the operator's, under its name, and no layout is listed twice (review 46/02 F1)
         d260 = [v for v in sp.variants(True) if v["type"] == "rear" and v["D"] == 260]
         self.assertEqual(sorted((v["operator"], v["cars"]) for v in d260),
                          [(False, "end"), (False, "end"), (False, "side"), (False, "side"), (True, "side"), (True, "side")])
+        for v in d260:
+            Ls = sp.grid_lengths(*sp.length_range(v, True))
+            self.assertEqual((Ls[0], Ls[-1]), (416, 624) if v["operator"] else (648, 1144), v["name"])
+        for v in sp.variants(True):
+            for w in sp.variants(True):
+                if v["operator"] and not w["operator"] and (v["type"], v["D"]) == (w["type"], w["D"]):
+                    self.assertFalse(set(sp.grid_lengths(*sp.length_range(v, True))) & set(sp.grid_lengths(*sp.length_range(w, True))))
         # prototype behaviour: the market list and the 20 ft steps, as before
         self.assertEqual(sorted({v["D"] for v in sp.variants() if v["type"] == "rear"}), [160, 190, 230, 260, 270, 310])
         self.assertEqual(sp.length_range({"type": "rear", "D": 190, "operator": False}), (300, 840))
@@ -362,6 +381,109 @@ class StructuralGrid(Offline):
         self.assertEqual(sp.door_slots(728, 260)[0], 71.5)
         self.assertEqual(sp.door_slots(110, 160), [])
 
+    def on_the_grid(self, p, g, msg=None):
+        """A building as drawn, measured from its own walls and courts (not from the corner order the
+        planner uses): the column lines, and every door between two columns of its own dock wall."""
+        L, D, bay = p.L, p.v["D"], g["bay_along_ft"]
+        walls = 2 if p.v["type"] == "cross" else 1
+        self.assertEqual((L, D, g["speed_bays"]), (g["bays_along"] * bay, walls * 60 + g["bays_deep"] * g["bay_deep_ft"], walls), msg)
+        c = list(p.building.exterior.coords)
+        edges = [LineString([a, b]) for a, b in zip(c, c[1:])]
+        ends = [e for e in edges if abs(e.length - D) < 1e-6]
+        docks = [e for e in edges if abs(e.length - L) < 1e-6 and min(e.distance(ct) for ct in p.courts) < 1e-6]
+        self.assertEqual((len(ends), len(docks), len(p.courts)), (2, walls, walls), msg)
+        cl = sp.column_lines(p)
+        across = [ln for ln in cl if abs(ln.length - D) < 1e-6]
+        along = [ln for ln in cl if abs(ln.length - L) < 1e-6]
+        self.assertEqual(len(across) + len(along), len(cl), msg)
+        self.assertTrue(all(p.building.buffer(0.01).contains(ln) for ln in cl), msg)
+        # one line across the building at every bay, measured from either end wall
+        for e in ends:
+            self.assertEqual(sorted(round(ln.distance(e), 6) for ln in across), [float(k * bay) for k in range(1, g["bays_along"])], msg)
+        # along the building: a 60 ft speed bay at each dock wall, then whole bays (none at the office wall of a rear-load)
+        want = [60.0 + j * g["bay_deep_ft"] for j in range(g["bays_deep"] + walls - 1)]
+        for w in docks:
+            self.assertEqual(sorted(round(ln.distance(w), 6) for ln in along), want, msg)
+        # the doors: on a dock wall, four to a bay between the columns, none within 60 ft of an end, no two in one
+        # slot, spread over the whole wall
+        slots = [round(u, 6) for u in sp.door_slots(L, D)]
+        self.assertEqual(len(p.doors_geom), p.doors, msg)
+        by_wall = {k: [] for k in range(walls)}
+        for ln in p.doors_geom:
+            at = Point(ln.coords[0])
+            k = min(range(walls), key=lambda i: at.distance(docks[i]))
+            self.assertLess(at.distance(docks[k]), 1e-6, msg)
+            by_wall[k].append(round(at.distance(ends[0]), 6))
+        self.assertLessEqual(abs(len(by_wall[0]) - len(by_wall.get(1, by_wall[0]))), 1, msg)
+        for us in by_wall.values():
+            us.sort()
+            self.assertEqual(len(set(us)), len(us), msg)
+            self.assertTrue(set(us) <= set(slots), msg)
+            self.assertTrue(all(60 <= u <= L - 60 for u in us), msg)
+            self.assertTrue(all(abs((u / (bay / 4) - 0.5) - round(u / (bay / 4) - 0.5)) < 1e-6 for u in us), msg)
+            self.assertTrue(all(min(u % bay, bay - u % bay) >= bay / 8 - 1e-6 for u in us), msg)
+            if us:
+                stride = len(slots) / len(us) * bay / 4
+                self.assertLessEqual(us[0] - slots[0], stride, msg)
+                self.assertLessEqual(slots[-1] - us[-1], stride, msg)
+                self.assertLessEqual(max((b - a for a, b in zip(us, us[1:])), default=0), stride + bay / 4 + 1e-6, msg)
+
+    def test_any_building_turned_any_way_is_on_the_grid(self):
+        # review 46/02 F7: a cross-dock (a speed bay at each of its two dock walls) and a rear-load, mirrored
+        # either way and at an angle; the lines and doors are measured from the walls as drawn
+        prog = sp.Program("south fulton", sp.jur_rules("south fulton")[1], "fulton", sp.PlanOptions())
+        self.assertIs(prog.opts.grid, True)
+        for kind, D, L in (("rear", 260, 540), ("rear", 195, 364), ("rear", 310, 728), ("cross", 470, 1026), ("cross", 600, 1512)):
+            v = [x for x in sp.variants(True) if x["type"] == kind and x["D"] == D and not x["operator"]][0]
+            for ang in (0.0, 33.0):
+                for fv in (False, True):
+                    for fu in (False, True):
+                        depth, lmod = sp.geometry_of(v, L, 1)
+                        fr = sp.Frame(lmod, depth, sitefit.Placement(1000.0, ang, 0.0, 0.0), (1234.5, -987.25), fv, fu)
+                        p = sp.build(v, L, 1, fr, prog)
+                        g = sp.grid_of(kind, D, L)
+                        self.on_the_grid(p, g, (kind, D, L, ang, fv, fu))
+                        self.assertEqual(len(sp.column_lines(p)), g["bays_along"] - 1 + g["bays_deep"] + (1 if kind == "cross" else 0))
+        # switched off, or in prototype behaviour: the doors spread evenly between the end clearances, as before
+        # (12 ft or more apart, not in the grid's slots), whatever the length
+        v = [x for x in sp.variants() if x["type"] == "rear" and x["D"] == 230 and not x["row"] and x["cars"] == "side"][0]
+        depth, lmod = sp.geometry_of(v, 500, 1)
+        fr = sp.Frame(lmod, depth, sitefit.Placement(1000.0, 0.0, 0.0, 0.0), (0.0, 0.0))
+        evenly = [sp.TRUCK_ROAD + 60 + 380 * (k + 0.5) / 23 for k in range(23)]
+        for how in ("off", "prototype"):
+            with mock.patch.object(sp, "STRUCTURAL_GRID", how != "off"):
+                pg = sp.Program("south fulton", sp.jur_rules("south fulton")[1], "fulton",
+                                sp.PlanOptions(behaviour="prototype") if how == "prototype" else sp.PlanOptions())
+                self.assertIs(pg.opts.grid, False)
+                p = sp.build(v, 500, 1, fr, pg)
+            self.assertEqual(p.doors, 23, how)
+            us = sorted(ln.coords[0][0] - fr.pt(0, 0)[0] for ln in p.doors_geom)
+            for a, b in zip(us, evenly):
+                self.assertAlmostEqual(a, b, places=6, msg=how)
+
+    def test_a_cross_dock_and_a_second_building_are_on_the_grid(self):
+        # review 46/02 F7: nothing tested a cross-dock plan or a second building's grid
+        rec, d = planned("grid 1100x1400", lambda: site(1100, 1400))
+        b, sb = rec["building"], rec["second_building"]
+        self.assertEqual((rec["configuration"].split(",")[0], b["L_ft"], b["D_ft"]), ("operator cross-dock 520 deep", 784.0, 520))
+        self.assertEqual(b["grid"], {"bay_along_ft": 56, "bays_along": 14, "bay_deep_ft": 50, "bays_deep": 8, "speed_bay_ft": 60,
+                                     "speed_bays": 2, "doors_per_bay": 4, "door_centres_ft": 14.0})
+        self.on_the_grid(d.p, b["grid"], "building 1")
+        p2 = d.second[0]
+        self.assertEqual((p2.L, p2.v["D"], p2.v["type"]), (sb["L_ft"], sb["D_ft"], "rear"))
+        self.assertEqual(sb["grid"], sp.grid_of("rear", sb["D_ft"], sb["L_ft"]))
+        self.assertNotEqual(sb["grid"], b["grid"])                 # its own grid, not building 1's
+        self.assertEqual(sb["L_ft"], sb["grid"]["bays_along"] * sb["grid"]["bay_along_ft"])
+        self.assertEqual(sb["D_ft"], 60 + sb["grid"]["bays_deep"] * sb["grid"]["bay_deep_ft"])
+        self.on_the_grid(p2, sb["grid"], "building 2")
+        svg = sr.render(d, rec)
+        self.assertIn(">Column grid<", svg)
+        self.assertIn(">Column grid 2<", svg)
+        self.assertIn(sp.grid_short(b["grid"]), svg)
+        self.assertIn(sp.grid_short(sb["grid"]), svg)
+        self.assertNotEqual(sp.grid_short(b["grid"]), sp.grid_short(sb["grid"]))
+        self.assertEqual(svg.count('stroke-opacity="0.5" stroke-dasharray="2 3"'), 3)      # both buildings' lines, and the legend's
+
     def test_a_plan_is_drawn_on_the_grid(self):
         for key, mk in (("grid 600x700", lambda: site(600, 700)), ("grid 900x900", lambda: site(900, 900)),
                         ("grid 520x640", lambda: site(520, 640))):
@@ -379,14 +501,9 @@ class StructuralGrid(Offline):
             self.assertEqual(rec["operator_decisions"]["market_depths"], {"rear": [160, 195, 240, 260, 280, 310], "cross": [470, 600]})
             # every door drawn stands in a slot of its wall, no two in one, none on a column line
             p = d.p
-            c = list(p.building.exterior.coords)
-            ux, uy = (c[1][0] - c[0][0]) / p.L, (c[1][1] - c[0][1]) / p.L
-            us = sorted(round((ln.coords[0][0] - c[0][0]) * ux + (ln.coords[0][1] - c[0][1]) * uy, 6) for ln in p.doors_geom)
-            self.assertEqual(len(us), rec["doors"], key)
-            slots = [round(u, 6) for u in sp.door_slots(p.L, p.v["D"])]
-            self.assertEqual(len(set(us)), len(us) // walls, key)
-            self.assertTrue(set(us) <= set(slots), key)
-            self.assertTrue(rec["doors"] <= walls * len(slots))
+            self.on_the_grid(p, g, key)
+            self.assertEqual(len(p.doors_geom), rec["doors"], key)
+            self.assertTrue(rec["doors"] <= walls * len(sp.door_slots(p.L, p.v["D"])))
             # the column lines: one at every bay, all inside the building
             cl = sp.column_lines(p)
             self.assertEqual(len(cl), g["bays_along"] - 1 + g["bays_deep"] + (1 if walls == 2 else 0), key)
@@ -2666,14 +2783,15 @@ class Land(Offline):
         # 7. Under 5% more floor area does not buy the stalls.
         # (The sizes before the structural grid of reviews/46: on the grid
         # the pass finds 81,000 SF against 67,000, a fifth more, and takes it.)
-        self.patch(sp, "STRUCTURAL_GRID", False)
         mk = lambda: site(560, 600, z=lambda x, y: 900 - 0.03 * y)
-        rec, _ = sp.plan_site(mk())
-        self.assertEqual((rec["building"]["sf"], rec["trailers"]["total"]), (70000, 7))
-        self.assertIs(rec["inputs"]["land_pass"]["drawn"], False)
-        with mock.patch.object(sp, "LAND_MIN_GAIN", 0.0):
-            loose, _ = sp.plan_site(mk())
-        self.assertEqual((loose["building"]["sf"], loose["trailers"]["total"]), (72000, 0))
+        with mock.patch.object(sp, "STRUCTURAL_GRID", False):
+            rec, _ = sp.plan_site(mk())
+            self.assertEqual((rec["building"]["sf"], rec["trailers"]["total"]), (70000, 7))
+            self.assertIs(rec["inputs"]["land_pass"]["drawn"], False)
+            with mock.patch.object(sp, "LAND_MIN_GAIN", 0.0):
+                loose, _ = sp.plan_site(mk())
+            self.assertEqual((loose["building"]["sf"], loose["trailers"]["total"]), (72000, 0))
+        # (the rest runs on the grid's sizes, as shipped: review 46/02 F6)
         # nor a layout whose truck road leaves its parking short, cannot be driven, or has no stacking room
         self.assertEqual(sp.LAND_NOT_FOR, {"PARKING_SHORT_FOR_LEAD_IN", "TRUCK_SWEPT_PATH", "TRUCK_PATH_NONE", "SHORT_THROAT"})
         for mk2 in (lambda: site(600, 700), lambda: site(650, 750, jur="Fairburn", z=lambda x, y: 900 + 0.02 * x)):
@@ -2683,11 +2801,13 @@ class Land(Offline):
                 self.assertIs(rec["access"]["truck_path"]["swept_ok"], True)
 
     def test_a_plan_of_the_pass_whose_docks_were_then_turned_is_still_the_passes(self):
-        # review 44/02, finding 6
+        # review 44/02, finding 6. (The sizes before the structural grid: on the grid this site's plan of the
+        # pass is not turned, and the test skipped itself unseen: review 46/02 F3.)
+        self.patch(sp, "STRUCTURAL_GRID", False)
         water = wgs(box(0, 200, 110, 800))
         rec, _ = sp.plan_site(site(700, 800, constraints_wgs=[water], constraints_near_wgs=[water], z=lambda x, y: 900 - 0.015 * x))
-        if not (rec["inputs"]["dock_side"]["turned"] and "POND_SHAPED_TO_SITE" in names(rec)):
-            self.skipTest("this site no longer turns a plan of the pass")
+        self.assertTrue(rec["inputs"]["dock_side"]["turned"] and "POND_SHAPED_TO_SITE" in names(rec),
+                        "this site no longer turns a plan of the pass: find one that does (a skip here went unseen once)")
         self.assertIs(rec["inputs"]["land_pass"]["drawn"], True)
 
     def test_cars_may_cross_the_layouts_own_open_ground(self):

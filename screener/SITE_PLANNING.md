@@ -91,7 +91,8 @@ fit.
   220 ft or longer than 1,600 ft. The operator's prototypes use their own
   range from `sitefit.PROTOTYPES` (`min_length_ft` to `L`: 400 to 640 ft
   rear-load, 600 to 1,000 ft cross-dock). A length is a whole number of
-  bays (below), not a 20 ft step.
+  bays (below), not a 20 ft step, so the ends of each range move to the
+  nearest whole bays (the table below).
 
 ### The structural grid (2026-12-04, `reviews/46`)
 
@@ -103,11 +104,46 @@ A warehouse is built on a column grid, so the planner sizes on one
   (`BAYS_ALONG_FT`), and a length is a whole number of them: 416, 432,
   448, 468, 486, 504, 520 ft and so on. A designer picks the bay to suit
   the site, so any of the three may be used; the step between lengths
-  tried is about 18 ft on average: 28 ft at most up to 1,140 ft, and up
+  tried is about 18 ft on average: 28 ft at most from 324 to 1,140 ft
+  (36 ft between 224 and 260 ft, 32 ft between 280 and 312 ft), and up
   to 52 ft from there to 1,560 ft, where the multiples of the three
   widths fall together. Where two widths divide a
   length, the record names the wider for a building of 200,000 SF and up
   and the narrower below.
+- **The shortest and longest of each depth.** The longest is the longest
+  whole-bay length inside the limit above, so the largest sizes are up
+  to 2.5% smaller than before. The shortest is the whole-bay length at
+  or just under the old shortest, so no depth's smallest building grew:
+
+  | Depth, ft | Before the grid | On the grid |
+  |---|---|---|
+  | 160 | 240 to 720 | 224 to 702 |
+  | 195 (was 190) | 300 to 840 | 280 to 864 |
+  | 240 (was 230) | 460 to 1,020 | 468 to 1,080 |
+  | 260, market | none | 648 to 1,144 |
+  | 280 (was 270) | 540 to 1,200 | 560 to 1,248 |
+  | 310 | 620 to 1,380 | 616 to 1,352 |
+  | 470 cross-dock | 940 to 1,600 | 936 to 1,568 |
+  | 600 cross-dock | 1,200 to 1,600 | 1,196 to 1,568 |
+  | 260, operator | 400 to 640 | 416 to 624 |
+  | 520 cross-dock, operator | 600 to 1,000 | 616 to 988 |
+
+  A market building 260 ft deep starts above the operator's longest:
+  inside the operator's range a 260 ft building is the operator's
+  prototype and carries its name. A parcel that held only the operator's
+  400 ft rear-load or 600 ft cross-dock now holds no operator prototype
+  (the shortest drawn are 416 and 616 ft).
+- **Shortening.** A layout that fails a check is tried again 40 ft
+  shorter, at the next whole-bay length at or below that: steps of 40 to
+  68 ft (40 ft before the grid). Lengths between two steps are not
+  tried, so a plan can stop one or two bays short of the longest that
+  would pass (seen on three review sites: 336 ft drawn where 364 ft
+  passes; 416 ft where 448 ft passes). Stepping one whole-bay length at
+  a time was tried in the review: three or four sites gained 4 to 8%,
+  two lost 13% and 33%, and the total fell about 1%, so it was not
+  taken. A building 260 ft long is not shortened further (the next
+  step is under the shortest whole-bay length), as a 260 ft building
+  was not before.
 - **Across the depth** a 60 ft speed bay stands at each dock wall (one on
   a rear-load, two on a cross-dock) with equal bays between: 160 = 60 +
   2 x 50, 195 = 60 + 3 x 45, 240 = 60 + 4 x 45, 260 = 60 + 4 x 50, 280 =
@@ -129,23 +165,34 @@ A warehouse is built on a column grid, so the planner sizes on one
   sheet draws the column lines in the building, faintly, and has a
   "Column grid" row, for example "10 bays x 52 ft; 60 ft speed bay + 4 x
   50 ft".
-- **Where the sizes come from.** Spec sheets and dimensioned plans of
-  about a dozen Georgia buildings read on 2026-12-04: not a survey. In
-  them the 52, 54 or 56 ft dimension is always the one along the dock
-  wall (it grows with clear height: 52 or 54 at 32 ft, 56 at 40 ft), the
-  speed bay is 60 ft (62 to 70 on a few cross-docks of 800,000 SF and
-  up), the bays between are 40 to 55 ft (most often 50), and five of
-  five dimensioned plans are exact multiples of the bay. 260 ft (60 + 4 x
-  50), 240 (60 + 4 x 45), 280 (60 + 4 x 55), 600 (120 + 10 x 48) are
-  depths of buildings read; 160 is from a listing summary only; 195, 310
-  and 470 are arithmetic with no building found.
-- **What it did to the plans.** On the 23 review sites the total floor
-  area is about the same as before (+3% with the real search angles, +1%
-  with the tests' angles: inside the noise of one site gaining or losing
-  a second building). Single sites moved from 16% down to 16% up, because
-  a different list of lengths meets the pond, parking and route checks at
-  different places; that is the same order as the dependence on how a
-  parcel sits on the map ("Still out of scope").
+- **Where the sizes come from.** A web search on 2026-12-04 of spec
+  sheets and plans of about a dozen buildings, most in Georgia; several
+  were seen only as search-result text, not as an opened page. Not a
+  survey, and each point below is as strong as that:
+  - *Along the dock wall, 52, 54 or 56 ft.* In every building whose plan
+    could be checked this is the dimension along the dock wall, and no
+    checkable building had 50 ft there; one listing's figures do not
+    reconcile either way. It tends to grow with clear height (52 or 54
+    at 32 ft, 54 or 56 at 36 ft, 56 at 40 ft), with 54 ft buildings at
+    40 ft clear as exceptions.
+  - *Speed bay 60 ft.* 62 and 70 ft on two very large cross-docks (one
+    of 825,000 SF).
+  - *Bays between, 40 to 55 ft,* most often 50.
+  - *Whole bays.* The five plans with dimensions that were opened are
+    exact multiples of the bay. Two more, known from search-result text
+    only, are each 6 ft short of a whole multiple.
+  - *Depths.* 260 ft (60 + 4 x 50) and 600 ft (120 + 10 x 48) are depths
+    of buildings whose pages were opened. 240 (60 + 4 x 45) and 280 (60 +
+    4 x 55) are from search-result text only. 160 is from search-result
+    text of one small building whose location is unconfirmed and whose
+    length is not whole 52 ft bays. 195, 310 and 470 are arithmetic with
+    no building found. Depths that were seen and are not on the list:
+    220 and 300 ft rear-load, 480 and 620 ft cross-dock.
+  - *Four doors to a bay.* One trade article states it. The one building
+    counted had about 3.3 to 3.4 doors installed per bay; the planner's
+    door count is set by floor area (one per 5,000 SF), so four to a bay
+    is where a door may stand, not how many there are.
+- **What it did to the plans.** GRID_RESULTS_PLACEHOLDER
 - **Not in this.** The office is not moved to face the street; no berm
   or wall is drawn along a residential edge; end bays are not shortened
   for a tight site; the clear height does not choose the bay; a 70 ft
@@ -984,7 +1031,9 @@ questions stand for you to answer.
    (2 or more per door)?
 4. **Building prototypes.** `PLANNER_PROTOTYPES = ("rear", "cross")`,
    read from `sitefit.PROTOTYPES`. Your prototypes cover 104k to 166k SF
-   (rear-load 260) and 312k to 520k SF (cross-dock 520). They don't cover
+   (rear-load 260) and 312k to 520k SF (cross-dock 520); on the
+   structural grid (decision 11) the planner draws them from 108k to
+   162k SF and from 320k to 514k SF. They don't cover
    166k to 312k SF, the typical product on 12 to 25 acres.
    `MARKET_REAR_DEPTHS` and `MARKET_CROSS_DEPTHS` fill that gap with
    market depths, marked as not yours in every plan. Should prototypes
@@ -1031,11 +1080,20 @@ questions stand for you to answer.
    and 45 to 55 ft bays between, from a small reading of Georgia
    buildings. Two things are yours: (a) your prototypes' longest lengths,
    640 and 1,000 ft, are not whole bays of these widths, so the planner
-   draws 624 and 988 ft at most. If your buildings use another bay (640
-   = 16 x 40, 1,000 = 20 x 50), say which and `BAYS_ALONG_FT` changes.
+   draws 624 and 988 ft at most; nor are your shortest, 400 and 600 ft,
+   so it draws 416 and 616 ft at least. If your buildings use another
+   bay (640 = 16 x 40, 1,000 = 20 x 50), say which and `BAYS_ALONG_FT`
+   changes.
    (b) Your prototypes carry dock doors at 12 ft centres (`doorSp`); the
    planner now stands doors four to a bay, at 13 to 14 ft. The door
-   count rarely changes (one per 5,000 SF binds first).
+   count rarely changes (one per 5,000 SF binds first). (c) The depth
+   list. Three depths on it rest on no building found (195, 310, 470
+   ft), and four depths that were found are not on it (220 and 300 ft
+   rear-load, 480 and 620 ft cross-dock). Say which depths you build.
+   (d) The smallest building drawn is 224 x 160 ft (35,840 SF; it was
+   240 x 160, 38,400 SF), so a very small or narrow parcel may now show
+   a plan where it had none. Say if there is a size below which a
+   building is not worth drawing.
 
 The research spec listed further questions (court depth, door ratio,
 gated courts, fire assumptions, the number of buildings per parcel,
