@@ -396,6 +396,7 @@ class StructuralGrid(Offline):
             self.assertIn("Column grid", svg)
             self.assertIn(sp.grid_short(g), svg)
             self.assertIn('stroke-dasharray="2 3"', svg)
+            self.assertIn("column line (structural grid", svg)     # the legend names the lines drawn
 
     @unittest.skipUnless(FIXTURES.is_dir(), "no reference fixtures")
     def test_the_reference_sites_on_the_grid(self):
@@ -450,6 +451,7 @@ class StructuralGrid(Offline):
         svg = sr.render(d, rec)
         self.assertNotIn("Column grid", svg)
         self.assertNotIn('stroke-dasharray="2 3"', svg)
+        self.assertNotIn("column line", svg)
         # its doors are spread evenly at 12 ft or more, as the prototype drew them
         p = d.p
         cap = int((p.L - 120) // 12)

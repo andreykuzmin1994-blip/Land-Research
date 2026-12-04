@@ -1014,6 +1014,7 @@ def render(d: Drawing, rec: dict) -> str:
               ("prop", "property line (county parcel map)"), ("dash", "paving setback line (draft; 25 ft from water)"),
               ("dashdot", "building setback line (draft)"), ("res", "boundary toward residential parcels (county land-use codes)"),
               *([("lane", "truck path as a WB-67 steers it (centreline)")] if truck_lines else []),
+              *([("grid", "column line (structural grid; the speed bay is at the dock wall)")] if (rec.get("building") or {}).get("grid") else []),
               ("dim", "dimension, ft")]
     lw = (W - 2 * M) / 4
     for k, (fill, txt) in enumerate(legend):
@@ -1029,6 +1030,10 @@ def render(d: Drawing, rec: dict) -> str:
         elif fill == "lane":
             foot.append(f'<rect x="{x:.1f}" y="{y - 10:.1f}" width="18" height="10" fill="{C["road"]}" stroke="{C["ink"]}" stroke-width="0.6"/>'
                         f'<path d="M{x + 1:.1f},{y - 5:.1f} L{x + 17:.1f},{y - 5:.1f}" stroke="#ffffff" stroke-dasharray="4 3" stroke-width="1.3"/>')
+        elif fill == "grid":
+            foot.append(f'<rect x="{x:.1f}" y="{y - 10:.1f}" width="18" height="10" fill="{C["bldg"]}" stroke="{C["bldg_s"]}" stroke-width="0.6"/>'
+                        f'<path d="M{x + 6:.1f},{y - 10:.1f} L{x + 6:.1f},{y:.1f} M{x + 12:.1f},{y - 10:.1f} L{x + 12:.1f},{y:.1f}" stroke="{C["bldg_s"]}" '
+                        f'stroke-width="0.6" stroke-opacity="0.5" stroke-dasharray="2 3"/>')
         elif fill == "contour":
             foot.append(f'<path d="M{x:.1f},{y - 4:.1f} L{x + 18:.1f},{y - 4:.1f}" stroke="{C["contour"]}" stroke-dasharray="7 3" '
                         f'stroke-width="1"/>')
