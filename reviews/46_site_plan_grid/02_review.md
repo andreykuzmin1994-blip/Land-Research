@@ -83,7 +83,7 @@ What the author re-checked on the final code:
 | Every building and second building on the grid, 46 default records | all; no budget flag |
 | The reviewer's 11 surviving planted faults | all 11 found by the tests as they now stand (9 at the first re-run, the other two after a test was added for each) |
 | Five faults planted in the fixes themselves | 4 found (no lengths tried between; the land pass never trying an equal-size layout; the market 260 overlapping the operator's; the shortest length above the old one). **Not found:** the land pass trying *every* equal-size layout, not only those with more trailer stalls. That rule saves tries and no test holds it |
-| Tests | TESTS_PLACEHOLDER |
+| Tests | `screener.tests.test_siteplan` + `test_siteplan_assess`: 272 OK, none skipped (about 19 minutes). The other 18 screener test modules: 792 OK. Root suite (`python -m unittest discover tests`, no root file touched): 1,889 OK |
 
 The 23 review sites, default behaviour, before the change against the
 final code:
