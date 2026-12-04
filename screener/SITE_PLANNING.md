@@ -184,6 +184,15 @@ A warehouse is built on a column grid, so the planner sizes on one
     counted had about 3.3 to 3.4 doors installed per bay; the planner's
     door count is set by floor area (one per 5,000 SF), so four to a bay
     is where a door may stand, not how many there are.
+- **The same floor area, with its trailer stalls.** On the grid two
+  layouts of one depth often end at the same length: the one with a
+  trailer row and the one without. The land pass ("Use the land") tried
+  only layouts larger than the best plan, so where the pond turned the
+  row layout down, the plan kept the building and lost every stall. On
+  the grid the pass also tries a rejected layout of the best plan's own
+  floor area when it has more trailer stalls (the ranking's tie-break).
+  The Fairburn review lot keeps its 520 x 260 ft building and its 28
+  stalls this way.
 - **What it did to the plans.** It makes them buildable sizes; it does
   not make them better. On the 23 review sites, before and after
   (`reviews/46`):
@@ -194,24 +203,25 @@ A warehouse is built on a column grid, so the planner sizes on one
   | The same without the largest site | +0.4% | -0.7% |
   | Sites up / down / same | 11 / 7 / 4 | 9 / 8 / 5 |
   | Single sites | -12% to +16% | -12% to +9% |
-  | Trailer stalls, all sites | 484 to 374 | 489 to 515 |
-  | Sites meeting their trailer target | 15 to 10 | 15 to 14 |
-  | Severity-2 flags, all sites | 100 to 108 | 94 to 104 |
+  | Trailer stalls, all sites | 484 to 402 | 489 to 523 |
+  | Sites meeting their trailer target | 15 to 11 | 15 to 15 |
+  | Severity-2 flags, all sites | 100 to 107 | 94 to 102 |
 
   The whole net gain is one site (1,800 x 1,900 ft), where a longer
   cross-dock now fits. A different list of lengths and depths meets the
   pond, parking and route checks at different places, so single sites
   move either way: the same order as the dependence on how a parcel sits
-  on the map ("Still out of scope"). With the real angles five sites
+  on the map ("Still out of scope"). With the real angles four sites
   lose every trailer stall: three for 10 to 16% more floor area (the
-  ranking's rule: floor area first), one that is not feasible either
-  way, and the Fairburn site for nothing (the same 520 x 260 ft
-  building; the pond no longer fits beside its trailer row where the
-  search now places it). New conditions with the real angles: docks
-  facing the street and a short driveway throat on three sites, loading
-  facing homes on the largest. No site lost feasibility and none gained
-  a severity-1 flag; the 350 x 1,500 ft lot, which had no plan, now has
-  a feasible one of 36,000 SF (the smallest building is shorter).
+  ranking's rule: floor area first) and one that is not feasible either
+  way. The plain 600 x 700 ft lot is the worst of them: a 480 x 260 ft
+  building with a trailer row and 13 stalls became a 572 x 240 ft one,
+  10% larger, with its docks facing the street, a 32 ft driveway throat
+  and no stalls. New conditions with the real angles: docks facing the
+  street and a short throat on three sites, loading facing homes on the
+  largest. No site lost feasibility and none gained a severity-1 flag;
+  the 350 x 1,500 ft lot, which had no plan, now has a feasible one of
+  36,000 SF (the smallest building is shorter).
 - **Not in this.** The office is not moved to face the street; no berm
   or wall is drawn along a residential edge; end bays are not shortened
   for a tight site; the clear height does not choose the bay; a 70 ft
@@ -426,7 +436,9 @@ A warehouse is built on a column grid, so the planner sizes on one
 
   **The pass.** After the search and the pond pass, the layouts the
   search rejected that are larger than its best plan (any of them where
-  no plan passed) are finished once more, largest first, at most 10
+  no plan passed; on the structural grid also one of the best plan's
+  own floor area that has more trailer stalls, `reviews/46`) are
+  finished once more, largest first, at most 10
   (`LAND_MAX_TRIES`), with what an engineer would add before giving the
   floor area up:
   - **a car drive over the layout's own open ground.** A cross-dock's
@@ -457,8 +469,9 @@ A warehouse is built on a column grid, so the planner sizes on one
   Only what those can mend is tried (a route or the pond), and never a
   layout that newly turns docks to the street or loading to homes. A
   larger layout is not taken for a worse plan: not one whose truck road
-  leaves its parking short, cannot be driven or has no stacking room
-  (`LAND_NOT_FOR`), and not one with fewer trailer stalls than the plan
+  cannot be driven, nor one that newly leaves its parking short or has
+  no stacking room (`LAND_NOT_FOR`; a condition the plan before the
+  pass already has may stay), and not one with fewer trailer stalls than the plan
   before it unless it has 5% more floor area (`LAND_MIN_GAIN`). At most
   3 that pass go on (`LAND_KEEP`); the plan drawn is then the best of
   all by the usual ranking, so the pass only adds. A cross-dock on a

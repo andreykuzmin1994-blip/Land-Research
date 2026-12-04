@@ -1915,7 +1915,9 @@ class Drainage(Offline):
         self.assertLess(rec["detention"]["pond_over_pad_ft"], -10)
         self.assertNotIn("POND_UPHILL", names(rec))
         self.assertNotIn("STREET_FACING_DOCKS", names(rec))
-        self.assertIs(rec["inputs"]["pond_room"]["drawn"], True)
+        # (the search itself reaches this layout since it tries the lengths a shortening step passed over,
+        # review 46/02 F5; before that it was the pond-first pass's)
+        self.assertIs(rec["inputs"]["pond_room"]["drawn"], False)
         svg = sr.render(d, rec)
         self.assertIn("FT BELOW PAD", svg)
         self.assertIn("PAD EL ", svg)
@@ -1924,9 +1926,14 @@ class Drainage(Offline):
     def test_a_draining_layout_ranks_before_a_larger_one_that_does_not(self):
         # the ranking alone (no pass): the 67,000 SF layout with its pond
         # above the pad is no longer drawn; the read-out names it and why
-        # (the layout drawn: 61,000 SF before the structural grid of reviews/46)
-        rec, _ = ref_plan("rank25", POND_ROOM_MAX_TRIES=0, LAND_MAX_TRIES=0)
-        self.assertEqual(rec["building"]["sf"], 66000)
+        # (The sizes before the structural grid of reviews/46. On the grid the search itself reaches a
+        # draining 71,000 SF layout, larger than the 67,000 SF one, so there is no such choice to make.)
+        rec, _ = ref_plan("rank25", POND_ROOM_MAX_TRIES=0, LAND_MAX_TRIES=0, STRUCTURAL_GRID=False)
+        self.assertEqual(rec["building"]["sf"], 61000)
+        grid, _ = ref_plan("rank25", POND_ROOM_MAX_TRIES=0, LAND_MAX_TRIES=0)
+        self.assertEqual(grid["building"]["sf"], 71000)
+        self.assertIs(grid["detention"]["drains_by_gravity"], True)
+        self.assertIs(grid["alternatives"][0]["drains"], True)
         self.assertIs(rec["detention"]["drains_by_gravity"], True)
         up = rec["selection"]["upside"]
         self.assertEqual(up["sf"], 67000)
@@ -2685,10 +2692,24 @@ class Land(Offline):
         rec, d = sp.plan_site(mk())
         with mock.patch.object(sp, "LAND_MAX_TRIES", 0):
             before, _ = sp.plan_site(mk())
-        # (125,000 SF before the pass on the structural grid of reviews/46: a 240 ft deep building where a 230 ft one stood)
-        self.assertEqual((before["building"]["sf"], before["inputs"]["land_pass"]), (125000, {"tried": 0, "found": 0, "drawn": False}))
+        # On the structural grid of reviews/46 the search reaches 135,000 SF without the pass, but as the
+        # layout with no trailer row (a rectangular pond does not fit beside the row). The pass then tries
+        # the layout of the same floor area with the row, for its 28 trailer stalls, and the shaped pond
+        # makes it pass: the same building, with its stalls (review 46/02, after the fixes).
+        self.assertEqual((before["building"]["sf"], before["inputs"]["land_pass"]), (135000, {"tried": 0, "found": 0, "drawn": False}))
+        self.assertEqual((before["configuration"], before["trailers"]["total"]),
+                         ("operator rear-load 260, court only, cars along office wall", 0))
         lp = rec["inputs"]["land_pass"]
         self.assertEqual((rec["building"]["sf"], lp["drawn"]), (135000, True))
+        self.assertEqual((rec["configuration"], rec["trailers"]["total"], rec["trailers"]["target"]),
+                         ("operator rear-load 260, court + trailer row, cars along office wall", 28, 28))
+        self.assertIs(rec["operator_prototype"], True)
+        # switched off, the pass keeps its rule of larger layouts only (the sizes and plans of before reviews/46)
+        with mock.patch.object(sp, "STRUCTURAL_GRID", False):
+            old, _ = sp.plan_site(mk())
+            with mock.patch.object(sp, "LAND_MAX_TRIES", 0):
+                old0, _ = sp.plan_site(mk())
+        self.assertEqual((old0["building"]["sf"], old["building"]["sf"], old["inputs"]["land_pass"]["drawn"]), (114000, 135000, True))
         self.assertTrue(1 <= lp["found"] <= sp.LAND_KEEP and lp["tried"] <= sp.LAND_MAX_TRIES)
         self.assertTrue(rec["feasible"])
         self.assertGreaterEqual(rec["trailers"]["total"], before["trailers"]["total"])
@@ -2804,7 +2825,9 @@ class Land(Offline):
         # in a plan: a wetland band across a 750 x 850 ft lot. The layout the pass would add needed its pond beyond the band.
         band = wgs(box(0, 640, 750, 680))
         rec, d = sp.plan_site(site(750, 850, constraints_wgs=[band], constraints_near_wgs=[band]))
-        self.assertEqual(rec["building"]["sf"], 112000)                      # (114,000 before the structural grid of reviews/46)
+        self.assertEqual(rec["building"]["sf"], 137000)                      # (114,000 before the structural grid of reviews/46)
+        self.assertEqual(rec["inputs"]["land_pass"]["found"], 0)             # the pass's layouts still need their pond beyond the band
+        self.assertGreater(rec["inputs"]["land_pass"]["tried"], 0)
         for pond in d.o["ponds"]:
             link = LineString(sp.nearest_points(pond, d.p.module))
             self.assertFalse(link.crosses(d.constraints))
@@ -2837,11 +2860,19 @@ class Land(Offline):
         # (the rest runs on the grid's sizes, as shipped: review 46/02 F6)
         # nor a layout whose truck road leaves its parking short, cannot be driven, or has no stacking room
         self.assertEqual(sp.LAND_NOT_FOR, {"PARKING_SHORT_FOR_LEAD_IN", "TRUCK_SWEPT_PATH", "TRUCK_PATH_NONE", "SHORT_THROAT"})
+        # (The rule is "no new one": on the grid the 600 x 700 ft lot's plan before the pass already has a
+        # short throat, which it did not have at the sizes before reviews/46, and the pass's plan keeps it.)
+        drawn = 0
         for mk2 in (lambda: site(600, 700), lambda: site(650, 750, jur="Fairburn", z=lambda x, y: 900 + 0.02 * x)):
             rec, _ = sp.plan_site(mk2())
+            with mock.patch.object(sp, "LAND_MAX_TRIES", 0):
+                before, _ = sp.plan_site(mk2())
             if rec["inputs"]["land_pass"]["drawn"]:
-                self.assertFalse(sp.LAND_NOT_FOR & names(rec, 2))
+                drawn += 1
+                self.assertFalse(sp.LAND_NOT_FOR & (names(rec, 2) - names(before, 2)))
                 self.assertIs(rec["access"]["truck_path"]["swept_ok"], True)
+                self.assertGreaterEqual(rec["building"]["sf"], before["building"]["sf"])
+        self.assertEqual(drawn, 2)          # both are plans of the pass (the loop checked nothing once, unseen)
 
     def test_a_plan_of_the_pass_whose_docks_were_then_turned_is_still_the_passes(self):
         # review 44/02, finding 6. (The sizes before the structural grid: on the grid this site's plan of the

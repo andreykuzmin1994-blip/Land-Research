@@ -54,9 +54,80 @@ stands; it is one of the five switched-off scenarios.
 
 ## After the fixes
 
-The fixes were **not sent to a second review**. They are: two changes to
-the length limits (F1, F2), one addition to the shortening loop (F5),
-tests and documents. What was re-checked by the author on the final
-code:
+The fixes were **not sent to a second review.** They changed the code
+in four places, all only with the grid on: the length limits (F1, F2),
+the lengths tried after a shortening step (F5), and one more that the
+re-run showed was needed:
 
-RESULTS_PLACEHOLDER
+**The land pass tries an equal-size layout for its trailer stalls.**
+After F1 the Fairburn review lot (real angles) kept its 520 x 260 ft
+operator building and lost all 28 trailer stalls. The search now reached
+the layout without a trailer row at that length; the layout with the row
+had been turned down by the pond; and the land pass, which mends such a
+layout with a shaped pond, tried only layouts *larger* than the best
+plan. On the grid the pass also tries a rejected layout of the best
+plan's own floor area when it has more trailer stalls (the ranking's
+tie-break). Effect on the 46 default records: two change, both the same
+building with its stalls back (Fairburn, real angles, 0 to 28; the tight
+560 x 600 ft lot, tests' angles, 0 to 8, and its drop-yard and
+trailer-short conditions gone).
+
+What the author re-checked on the final code:
+
+| Check | Result |
+|---|---|
+| Prototype behaviour, 23 sites x 2 angle modes | PARITY_PLACEHOLDER |
+| Switch off, default behaviour, 23 sites x 2 angle modes against the state before the change (`0030295`) | SWITCH_PLACEHOLDER |
+| Every building and second building on the grid, 46 default records | all; no budget flag |
+| The reviewer's 11 surviving planted faults | 9 found by the new tests; a test added for each of the other two, not re-run as faults |
+| Tests | TESTS_PLACEHOLDER |
+
+The 23 review sites, default behaviour, before the change against the
+final code:
+
+| | Real search angles | The tests' angles |
+|---|---|---|
+| Total floor area | 4,296,000 to 4,465,000 SF (+3.9%) | 4,201,000 to 4,264,000 SF (+1.5%) |
+| The same without the largest site | +0.4% | -0.7% |
+| Sites up / down / same | 11 / 7 / 4 | 9 / 8 / 5 |
+| Single sites | -12.2% to +16.5% | -12.2% to +9.0% |
+| Trailer stalls, all sites | 484 to 402 | 489 to 523 |
+| Sites meeting their trailer target | 15 to 11 | 15 to 15 |
+| Severity-2 flags, all sites | 100 to 107 | 94 to 102 |
+| Severity-1 flags, all sites | 3 to 2 | 3 to 2 |
+| Feasibility lost | none | none |
+| Run time, 23 sites (machine under other load) | 234 to about 280 s | 115 to about 107 s |
+
+The 350 x 1,500 ft lot is outside those totals: no plan before, a
+feasible 224 x 160 ft building (36,000 SF) now (F2). The severity-1 flag
+that went is a truck route outside its paving on the 450 x 520 ft lot,
+which is not feasible either way.
+
+Sites that moved more than 5%, real angles:
+
+| Site | Before | After | |
+|---|---|---|---|
+| 1,800 x 1,900 | 1,000 x 520 + 1,380 x 310 | 1,458 x 470 + 1,352 x 310 | +16.5%; loading now faces homes (condition) |
+| tight 560 x 600 | 440 x 160, 7 stalls | 416 x 195, no stalls | +15.7% |
+| sloping 800 x 900 | 680 x 310, 21 stalls | 756 x 310, no stalls | +10.9%; docks face the street, short throat |
+| flat 600 x 700 | 480 x 260, 13 stalls | 572 x 240, no stalls | +9.6%; docks face the street, 32 ft throat |
+| wetland 700 x 700 | 560 x 230 | 572 x 240 | +6.2% |
+| L-shape | 680 x 230 | 702 x 195 | -12.2% |
+| Atlanta 600 x 700 | 480 x 260 | 448 x 260 | -7.2% |
+| flat 520 x 640 | 400 x 190 | 364 x 195 | -6.6% |
+| sloping 1,000 x 600 | 640 x 270 | 624 x 260 | -6.4% |
+
+**For the operator.** The grid makes the sizes buildable; it does not
+make the plans better, and on some sites they are worse by a planner's
+eye. The plainest case is the flat 600 x 700 ft lot above: 10% more
+floor area for docks on the street, a short throat and no trailer
+stalls. That is the ranking's rule (floor area first; those three are
+conditions, not failures), which this change did not touch. If a plan
+with its trailer stalls and its docks off the street should rank before
+a larger one without, that is a ranking decision to make (it would also
+change plans drawn before this change).
+
+Reference sites: #21 91,000 to 92,000 SF (572 x 160 ft, 11 bays of
+52 ft); #25 70,000 to 71,000 SF (364 x 195 ft, 7 bays of 52 ft). Both
+feasible, both ponds draining by gravity, neither with docks on the
+street.

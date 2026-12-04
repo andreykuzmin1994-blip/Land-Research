@@ -3595,8 +3595,15 @@ def plan_site(inp: SiteInputs, opts: PlanOptions = PlanOptions(), clock: Callabl
             land_ctx = dataclass_replace(ctx, pond_room=True, land=True, truck_design=True)
             seen_land: set[tuple] = set()
             for q, o in sorted([t for t in results + pond_limited if not t[1]["ok"]], key=lambda t: -t[0].sf):
-                if land_rec["tried"] >= LAND_MAX_TRIES or len(land_plans) >= LAND_KEEP or q.sf <= floor:
+                if land_rec["tried"] >= LAND_MAX_TRIES or len(land_plans) >= LAND_KEEP or q.sf < floor or (q.sf == floor and not opts.grid):
                     break
+                if q.sf == floor and o["trailers"] <= top_l[1]["trailers"]:
+                    # A layout of the best plan's floor area is worth the try only for more
+                    # trailer stalls (the ranking's tie-break). On the grid two layouts of one
+                    # depth often share a length, and the one with the trailer row is the one
+                    # the pond turned down (reviews/46: the Fairburn lot kept its 520 x 260 ft
+                    # building and lost its 28 stalls).
+                    continue
                 key = (q.v["name"], q.L, q.r, tuple(round(c, 1) for c in q.module.bounds), q.frame.flip, q.frame.flipu)
                 blocking = {f for f, sv, _ in o["flags"] if sv == 1} - LENGTH_INDEPENDENT_FLAGS
                 if key in seen_land or not blocking or not blocking <= mendable:

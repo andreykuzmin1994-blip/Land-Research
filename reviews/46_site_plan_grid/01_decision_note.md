@@ -79,6 +79,11 @@ were found and are not on the list: 220 and 300 ft rear-load, 480 and
   unchanged).
 - **A switch.** `STRUCTURAL_GRID = False` sizes as before this change.
   The 20 tests that failed with the grid all pass with it off.
+- **Two changes to the search that came with the review's fixes**, both
+  only with the grid on: a shortened layout tries the whole-bay lengths
+  its last step passed over (F5), and the land pass also tries a
+  rejected layout of the best plan's own floor area when it has more
+  trailer stalls (`02_review.md`, "After the fixes").
 - Docs: `screener/README.md`, `screener/SITE_PLANNING.md` (a section on
   the grid, operator decision 11).
 
@@ -91,14 +96,14 @@ Updated to the plan on the grid where the test's point still holds:
 |---|---|
 | `Plans.test_trailer_ratio_is_consistent` | site 1000 x 1000 to 1000 x 1100 ft (the square site's best plan on the grid has no drop yard to test) |
 | `PondRoom.test_a_slow_site_plans_as_before`, `test_a_cut_pass_is_not_a_flag` | 68,000 to 66,000 SF |
-| `Drainage.test_the_pond_goes_where_the_water_leaves` | 70,000 to 71,000 SF, 195 ft deep, cars at the office end |
-| `Drainage.test_a_draining_layout_ranks_before_a_larger_one_that_does_not` | 61,000 to 66,000 SF |
+| `Drainage.test_the_pond_goes_where_the_water_leaves` | 70,000 to 71,000 SF, 195 ft deep, cars at the office end; the layout is now the search's own, not the pond-first pass's (`pond_room.drawn` true to false) |
 | `Drainage.test_the_pass_sites_no_pond_above_the_pad` | 67,200 to 66,560 SF |
 | `Drainage.test_the_pond_does_not_take_the_second_buildings_ground`, `Grading.test_a_turn_never_costs_the_second_building`, `Trucks.test_a_second_building_has_its_own_way_in` | 543,000 to 531,000 SF |
 | `Drainage.test_docks_face_the_street_only_where_they_did` | 170,000 to 175,000 and 156,000 to 137,000 SF |
-| `Land.test_a_larger_layout_with_a_pond_shaped_to_the_site` | the plan before the pass, 114,000 to 125,000 SF |
+| `Land.test_a_larger_layout_with_a_pond_shaped_to_the_site` | the plan before the pass is 135,000 SF with no trailer row (114,000 before); the pass's plan is the same floor area with the row and its 28 stalls. The old figures are asserted with the switch off |
 | `Land.test_a_second_building_behind_the_first` | 450,000 to 444,000 and 115,000 to 109,000 SF |
-| `Land.test_a_shaped_pond_stays_on_the_layouts_side_of_water` | 114,000 to 112,000 SF |
+| `Land.test_a_shaped_pond_stays_on_the_layouts_side_of_water` | 114,000 to 137,000 SF; the pond still on the layout's side of the band |
+| `Land.test_the_pass_takes_a_larger_layout_not_a_worse_plan`, closing loop | "no `LAND_NOT_FOR` condition" became "no new one against the plan before the pass", which is the code's rule: on the grid the 600 x 700 ft lot's plan already has a short throat before the pass. Both sites must now be plans of the pass |
 | `test_siteplan_assess`: `test_pond_limited_layout_is_reported_not_counted`, `test_reference_site_reports_the_other_layouts` | the reference site's plan on the grid (92,000 SF; 98,000 without a pond) and its flags |
 
 Run with the switch off, because the situation the test builds no
@@ -113,8 +118,12 @@ unchanged and still covered this way):
 - `Land.test_a_plan_of_the_pass_whose_docks_were_then_turned_is_still_the_passes`
   (found by the review, F3: on the grid it had skipped itself; its skip
   is now a failure)
+- `Drainage.test_a_draining_layout_ranks_before_a_larger_one_that_does_not`
+  (after the review's fixes the search reaches a draining layout larger
+  than the one that does not drain, so there is no such choice on this
+  site; the grid plan is asserted beside it)
 
-That is a loss of coverage of those five situations on grid sizes.
+That is a loss of coverage of those six situations on grid sizes.
 
 ## Not in this change
 
@@ -126,8 +135,7 @@ That is a loss of coverage of those five situations on grid sizes.
 - Clear height does not choose the bay: the widest bay that divides the
   length is recorded from 200,000 SF, the narrowest below.
 - A 62 to 70 ft speed bay for the largest cross-docks was not tried.
-- Shortening still steps 40 ft and then to the next whole bay (40 to
-  68 ft): `02_review.md` F5.
+- The viewer's page and the pipeline row do not show the grid.
 
 ## What was verified
 
