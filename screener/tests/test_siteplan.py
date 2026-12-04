@@ -3141,6 +3141,14 @@ class DetentionAndSoils(Offline):
             # each pond in the shape it was placed in (2:1, or another where
             # the room-for-the-pond pass placed it; reviews/40)
             for pond, k in zip(d.o["ponds"], d.o.get("pond_ratios") or [2.0] * n):
+                if not k:
+                    # a pond shaped to the open ground (reviews/44) has no rectangle: it holds the volume.
+                    # (On the grid of reviews/46 this site's plan is the land pass's: the layout of the same
+                    # floor area with a trailer row, 49 stalls where the plan had none.)
+                    self.assertIn("POND_SHAPED_TO_SITE", names(rec))
+                    self.assertGreaterEqual(sp.pond_capacity_acft(pond), v / n - 0.005)
+                    self.assertLess(sp.pond_capacity_acft(pond), 1.1 * v / n)
+                    continue
                 _, Lf, Wf, _ = sp.pond_dims(v / n, ratio=k)
                 self.assertAlmostEqual(pond.area, Lf * Wf, delta=0.01 * Lf * Wf)
 

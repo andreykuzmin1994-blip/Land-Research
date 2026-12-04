@@ -70,7 +70,9 @@ plan's own floor area when it has more trailer stalls (the ranking's
 tie-break). Effect on the 46 default records: two change, both the same
 building with its stalls back (Fairburn, real angles, 0 to 28; the tight
 560 x 600 ft lot, tests' angles, 0 to 8, and its drop-yard and
-trailer-short conditions gone).
+trailer-short conditions gone). One test site moved the same way (an
+800 x 800 ft lot with a 5-per-door trailer target: 49 stalls where the
+plan had none, with a shaped pond).
 
 What the author re-checked on the final code:
 
@@ -79,7 +81,8 @@ What the author re-checked on the final code:
 | Prototype behaviour, 23 sites x 2 angle modes | 46 of 46 records byte-identical to the state before the change |
 | Switch off, default behaviour, 23 sites x 2 angle modes against the state before the change (`0030295`) | 46 of 46 records identical |
 | Every building and second building on the grid, 46 default records | all; no budget flag |
-| The reviewer's 11 surviving planted faults | 9 found by the new tests; a test added for each of the other two, not re-run as faults |
+| The reviewer's 11 surviving planted faults | all 11 found by the tests as they now stand (9 at the first re-run, the other two after a test was added for each) |
+| Five faults planted in the fixes themselves | 4 found (no lengths tried between; the land pass never trying an equal-size layout; the market 260 overlapping the operator's; the shortest length above the old one). **Not found:** the land pass trying *every* equal-size layout, not only those with more trailer stalls. That rule saves tries and no test holds it |
 | Tests | TESTS_PLACEHOLDER |
 
 The 23 review sites, default behaviour, before the change against the

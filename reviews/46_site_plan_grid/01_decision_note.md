@@ -104,6 +104,7 @@ Updated to the plan on the grid where the test's point still holds:
 | `Land.test_a_second_building_behind_the_first` | 450,000 to 444,000 and 115,000 to 109,000 SF |
 | `Land.test_a_shaped_pond_stays_on_the_layouts_side_of_water` | 114,000 to 137,000 SF; the pond still on the layout's side of the band |
 | `Land.test_the_pass_takes_a_larger_layout_not_a_worse_plan`, closing loop | "no `LAND_NOT_FOR` condition" became "no new one against the plan before the pass", which is the code's rule: on the grid the 600 x 700 ft lot's plan already has a short throat before the pass. Both sites must now be plans of the pass |
+| `DetentionAndSoils.test_reported_storage_is_what_the_ponds_hold` | the site's plan is now the land pass's layout with a trailer row and a shaped pond (49 stalls where it had none); a shaped pond is checked by what it holds, a rectangle by its dimensions as before |
 | `test_siteplan_assess`: `test_pond_limited_layout_is_reported_not_counted`, `test_reference_site_reports_the_other_layouts` | the reference site's plan on the grid (92,000 SF; 98,000 without a pond) and its flags |
 
 Run with the switch off, because the situation the test builds no
