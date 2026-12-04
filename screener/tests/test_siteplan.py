@@ -484,6 +484,34 @@ class StructuralGrid(Offline):
         self.assertNotEqual(sp.grid_short(b["grid"]), sp.grid_short(sb["grid"]))
         self.assertEqual(svg.count('stroke-opacity="0.5" stroke-dasharray="2 3"'), 3)      # both buildings' lines, and the legend's
 
+    def test_shortening_tries_the_lengths_it_stepped_over(self):
+        # review 46/02 F5. A layout that fails a check is tried 40 ft shorter, at the next whole-bay length
+        # (392 to 336 ft here); once one passes, the lengths between are tried, longest first: 364 ft passes.
+        # Without that the plan was 336 x 195 ft, 66,000 SF.
+        rec, d = planned("grid 520x640", lambda: site(520, 640))
+        b = rec["building"]
+        self.assertEqual((b["L_ft"], b["D_ft"], b["sf"]), (364.0, 195, 71000))
+        self.assertIs(rec["feasible"], True)
+        seen = []
+        real = sp.fit_variant
+
+        def spy(v, *a, length_cap=None, **k):
+            q = real(v, *a, length_cap=length_cap, **k)
+            if length_cap is not None and v["D"] == 195:
+                seen.append((v["name"], length_cap, q and q.L))
+            return q
+        with mock.patch.object(sp, "fit_variant", spy), mock.patch.object(sitefit, "_angles", lambda rings: [0.0, 90.0]):
+            sp.plan_site(site(520, 640))
+        got = [L for n, cap, L in seen if n == rec["configuration"]]
+        # 40 ft steps to the next whole bays (first tried at 520 ft), then the two lengths the last step passed over
+        self.assertEqual(got[:got.index(364.0) + 1], [468.0, 392.0, 336.0, 378.0, 364.0], seen)
+        # switched off, the old steps: 40 ft at a time, nothing between
+        seen.clear()
+        with mock.patch.object(sp, "fit_variant", spy), mock.patch.object(sp, "STRUCTURAL_GRID", False), \
+                mock.patch.object(sitefit, "_angles", lambda rings: [0.0, 90.0]):
+            sp.plan_site(site(520, 640))
+        self.assertFalse(seen)                                                         # no 195 ft depth at all
+
     def test_a_plan_is_drawn_on_the_grid(self):
         for key, mk in (("grid 600x700", lambda: site(600, 700)), ("grid 900x900", lambda: site(900, 900)),
                         ("grid 520x640", lambda: site(520, 640))):
@@ -558,6 +586,11 @@ class StructuralGrid(Offline):
         self.assertIn(rec["building"]["D_ft"], (160, 190, 230, 260, 270, 310))
         self.assertNotEqual(on, rec["operator_decisions"])
         self.assertIs(sp.PlanOptions().grid, False)
+        # a site whose plan has one of the market depths the grid replaced, at a 20 ft length (the plan
+        # before reviews/46; on the grid it is 195 ft deep)
+        rec, d = sp.plan_site(site(520, 640))
+        self.assertEqual((rec["building"]["L_ft"], rec["building"]["D_ft"], rec["building"]["sf"]), (400.0, 190, 76000))
+        self.assertEqual(sp.column_lines(d.p), [])          # 190 ft is on no grid, nor 400 ft
 
     def test_prototype_behaviour_is_not_on_the_grid(self):
         rec, d = planned("grid 600x700", lambda: site(600, 700), sp.PlanOptions(behaviour="prototype"))
@@ -566,6 +599,16 @@ class StructuralGrid(Offline):
         self.assertEqual(rec["operator_decisions"]["market_depths"], {"rear": [160, 190, 230, 270, 310], "cross": [470, 600]})
         self.assertEqual(rec["building"]["L_ft"] % 20, 0)
         svg = sr.render(d, rec)
+        self.assertNotIn("Column grid", svg)
+        self.assertNotIn('stroke-dasharray="2 3"', svg)
+        self.assertNotIn("column line", svg)
+        # the sheet draws the grid a record carries, not one worked out again: a building on the grid
+        # whose record has none (as a prototype-behaviour plan of 520 x 260 ft would be) gets no lines
+        grec, gd = planned("grid 600x700", lambda: site(600, 700))
+        self.assertTrue(sp.column_lines(gd.p))
+        bare = json.loads(json.dumps(grec))
+        del bare["building"]["grid"]
+        svg = sr.render(gd, bare)
         self.assertNotIn("Column grid", svg)
         self.assertNotIn('stroke-dasharray="2 3"', svg)
         self.assertNotIn("column line", svg)

@@ -3309,10 +3309,30 @@ def plan_site(inp: SiteInputs, opts: PlanOptions = PlanOptions(), clock: Callabl
                 if len(picked) >= 8:
                     break
             def explore(q, Pe=Pe, Be=Be, shorten_routes=False):
-                cur = q
+                cur, failed = q, None          # failed: the length that did not pass, just before this one
                 for _i in range(10):
                     o = finish(cur, ctx)
                     if o["ok"]:
+                        if opts.grid and failed is not None:
+                            # On the grid a shortening step is 40 to 68 ft and passes over one to
+                            # three whole-bay lengths (reviews/46 F5). The longest of those that
+                            # passes is the plan, not the first length the step landed on.
+                            cap = failed.L - 1
+                            try:
+                                for _j in range(3):
+                                    if cap <= cur.L:
+                                        break
+                                    mid = fit_variant(cur.v, Pe, Be, prog, row_line, res_line, search, length_cap=int(cap))
+                                    if mid is None or mid.L <= cur.L:
+                                        break
+                                    om = finish(mid, ctx)
+                                    if om["ok"]:
+                                        cur, o = mid, om
+                                        break
+                                    cap = mid.L - 1
+                            except _BudgetExceeded:
+                                results.append((cur, o))        # out of time between two lengths: the one that passed is kept
+                                raise
                         results.append((cur, o))
                         break
                     if (not o["pond_ok"] and not o["route_problem"] and not o["violations"]
@@ -3352,7 +3372,7 @@ def plan_site(inp: SiteInputs, opts: PlanOptions = PlanOptions(), clock: Callabl
                     if nxt is None:
                         results.append((cur, o))
                         break
-                    cur = nxt
+                    cur, failed = nxt, (cur if cap_len == int(cur.L - 40) else None)    # not after a jump to a coverage cap
                 else:
                     results.append((cur, o))
             if first is None:
