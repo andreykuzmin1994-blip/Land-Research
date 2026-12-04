@@ -937,6 +937,16 @@ How to read a plan:
 - When the pond or a route blocks every plan the search tried first, it
   also tries shorter lengths and the shallower layouts it left out, so a
   larger parcel does not read worse than a smaller one inside it.
+- **Sized on a structural grid** (since 2026-12-04, reviews/46; default
+  behaviour only). A building's length is a whole number of 52, 54 or
+  56 ft bays along the dock wall, not a 20 ft step, and its depth is a
+  60 ft speed bay at each dock wall with whole bays between (rear-load
+  160, 195, 240, 260, 280, 310 ft). Doors stand four to a bay, between
+  the columns. `building.grid` in `plans.json` and a "Column grid" row
+  on the sheet say which grid; the sheet draws the column lines. The
+  operator's prototypes take the whole bays inside their length range
+  (624 of 640 ft, 988 of 1,000 ft at most). See `SITE_PLANNING.md` §
+  "The structural grid".
 - **Use the land** (since 2026-11-20, reviews/44; default behaviour
   only). The larger layouts the search rejected are finished once more
   with what an engineer would add: a car drive across the layout's own

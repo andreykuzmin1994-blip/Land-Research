@@ -140,6 +140,7 @@ class Offline(unittest.TestCase):
 
 
 _CACHE: dict = {}
+REAL_ANGLES = sitefit._angles          # the fit search's own angle list (Offline cuts it to 0 and 90 degrees)
 
 
 def planned(key, maker, opts=sp.PlanOptions()):
@@ -263,6 +264,196 @@ class Variants(unittest.TestCase):
         self.assertEqual(sp.length_range(v), (240, 720))
         v = {"type": "cross", "D": 600, "operator": False}
         self.assertEqual(sp.length_range(v), (1200, 1600))
+
+
+class StructuralGrid(Offline):
+    """Sized on a structural grid (reviews/46; default behaviour only): a
+    length is whole bays of one width along the dock wall, a depth is a
+    speed bay at each dock wall and whole bays between, and the doors
+    stand between the columns."""
+
+    def test_the_grid_is_the_one_read_from_real_buildings(self):
+        # literals, not the module's constants: a changed bay is a changed plan on every site
+        self.assertEqual(sp.BAYS_ALONG_FT, (52, 54, 56))
+        self.assertEqual(sp.SPEED_BAY_FT, 60)
+        self.assertEqual(sp.DOORS_PER_BAY, 4)
+        self.assertEqual(sp.GRID_REAR_DEPTHS, (160, 195, 240, 260, 280, 310))
+        self.assertEqual(sp.GRID_CROSS_DEPTHS, (470, 600))
+        self.assertEqual({D: sp.bays_deep("rear", D) for D in sp.GRID_REAR_DEPTHS},
+                         {160: (2, 50), 195: (3, 45), 240: (4, 45), 260: (4, 50), 280: (4, 55), 310: (5, 50)})
+        self.assertEqual({D: sp.bays_deep("cross", D) for D in (470, 520, 600)}, {470: (7, 50), 520: (8, 50), 600: (10, 48)})
+        # the market list's 190, 230 and 270 ft are on no grid of these bays; nor is a depth of less than one bay
+        for D in (190, 230, 270):
+            self.assertIsNone(sp.bays_deep("rear", D), D)
+        self.assertIsNone(sp.bays_deep("rear", 60))
+        self.assertIsNone(sp.bays_deep("cross", 130))
+
+    def test_lengths_are_whole_bays_inside_the_old_limits(self):
+        for v in sp.variants(True):
+            lo, hi = sp.length_range(v, True)
+            Ls = sp.grid_lengths(lo, hi)
+            self.assertTrue(Ls, v["name"])
+            self.assertEqual(Ls, sorted(set(Ls)))
+            for L in Ls:
+                self.assertTrue(lo <= L <= hi, (v["name"], L))
+                self.assertTrue(any(L % b == 0 for b in (52, 54, 56)), (v["name"], L))
+            # nothing in the range is left out: every whole-bay length between the limits is tried
+            self.assertEqual(Ls, [L for L in range(int(lo), int(hi) + 1) if any(L % b == 0 for b in (52, 54, 56))])
+        # an operator prototype keeps its own range: the whole bays inside 400 to 640 ft and 600 to 1,000 ft
+        self.assertEqual((sp.grid_lengths(400, 640)[0], sp.grid_lengths(400, 640)[-1]), (416, 624))
+        self.assertEqual((sp.grid_lengths(600, 1000)[0], sp.grid_lengths(600, 1000)[-1]), (616, 988))
+        # the limits are the market list's (length over depth 2.0 to 4.5; 1.6 for the two shallow depths), not rounded to 20 ft
+        self.assertEqual(sp.length_range({"type": "rear", "D": 160, "operator": False}, True), (256, 720))
+        self.assertEqual(sp.length_range({"type": "rear", "D": 195, "operator": False}, True), (312, 877))
+        self.assertEqual(sp.length_range({"type": "rear", "D": 240, "operator": False}, True), (480, 1080))
+        self.assertEqual(sp.length_range({"type": "cross", "D": 600, "operator": False}, True), (1200, 1600))
+        self.assertEqual(sp.grid_lengths(500, 510), [504])
+        self.assertEqual(sp.grid_lengths(505, 510), [])
+
+    def test_the_grid_depths_are_the_default_behaviours_only(self):
+        self.assertEqual(sorted({v["D"] for v in sp.variants(True) if v["type"] == "rear"}), [160, 195, 240, 260, 280, 310])
+        self.assertEqual(sorted({v["D"] for v in sp.variants(True) if v["type"] == "cross"}), [470, 520, 600])
+        self.assertEqual(len(sp.variants(True)), 32)
+        # the operator's rear-load stands beside a market building of its depth, each with its own lengths
+        d260 = [v for v in sp.variants(True) if v["type"] == "rear" and v["D"] == 260]
+        self.assertEqual(sorted((v["operator"], v["cars"]) for v in d260),
+                         [(False, "end"), (False, "end"), (False, "side"), (False, "side"), (True, "side"), (True, "side")])
+        # prototype behaviour: the market list and the 20 ft steps, as before
+        self.assertEqual(sorted({v["D"] for v in sp.variants() if v["type"] == "rear"}), [160, 190, 230, 260, 270, 310])
+        self.assertEqual(sp.length_range({"type": "rear", "D": 190, "operator": False}), (300, 840))
+        self.assertEqual(sp.length_range({"type": "rear", "D": 230, "operator": False}), (460, 1020))
+
+    def test_the_bay_recorded(self):
+        # one width divides most lengths; where two do, the wider bay for the 36 ft clear building
+        self.assertEqual(sp.bay_along(540, 260), 54)
+        self.assertEqual(sp.bay_along(728, 260), 52)        # 189,280 SF: 14 bays of 52 ft
+        self.assertEqual(sp.bay_along(728, 310), 56)        # 225,680 SF: 13 bays of 56 ft
+        self.assertEqual(sp.bay_along(1512, 600), 56)
+        g = sp.grid_of("rear", 260, 728)
+        self.assertEqual(g, {"bay_along_ft": 52, "bays_along": 14, "bay_deep_ft": 50, "bays_deep": 4, "speed_bay_ft": 60,
+                             "speed_bays": 1, "doors_per_bay": 4, "door_centres_ft": 13.0})
+        self.assertEqual(sp.grid_text(g), "14 bays of 52 ft along the dock wall; a 60 ft speed bay and 4 bays of 50 ft across")
+        self.assertEqual(sp.grid_short(g), "14 bays x 52 ft; 60 ft speed bay + 4 x 50 ft")
+        g = sp.grid_of("cross", 600, 1512)
+        self.assertEqual((g["bays_along"], g["bays_deep"], g["bay_deep_ft"], g["speed_bays"], g["door_centres_ft"]), (27, 10, 48, 2, 14.0))
+        self.assertIn("two 60 ft speed bays and 10 bays of 48 ft across", sp.grid_text(g))
+        self.assertEqual(sp.grid_short(g), "27 bays x 56 ft; 2 x 60 ft speed bays + 10 x 48 ft")
+        # a length or a depth that is not whole bays says so, and draws no line for that dimension
+        g = sp.grid_of("rear", 270, 640)
+        self.assertEqual((g["bays_along"], g["bays_deep"], g["bay_deep_ft"]), (None, None, None))
+        self.assertIn("length not whole 52 ft bays", sp.grid_text(g))
+        self.assertIn("depth not a 60 ft speed bay and whole bays", sp.grid_text(g))
+        self.assertEqual(sp.grid_short(g), "length off the grid; depth off the grid")
+
+    def test_doors_stand_between_the_columns(self):
+        for L, D, bay in ((540, 260, 54), (728, 260, 52), (1512, 600, 56), (270, 160, 54)):
+            sl = sp.door_slots(L, D)
+            self.assertEqual(sl, sorted(set(sl)))
+            self.assertTrue(all(60 <= u <= L - 60 for u in sl), (L, sl[:2], sl[-2:]))
+            # four to a bay at equal centres, none on a column line
+            self.assertTrue(all(abs((u % bay) - bay / 8 * (2 * round(((u % bay) / (bay / 8) - 1) / 2) + 1)) < 1e-9 for u in sl))
+            self.assertTrue(all(min(u % bay, bay - u % bay) >= bay / 8 - 1e-9 for u in sl))
+            self.assertTrue(all(abs(b - a - bay / 4) < 1e-9 for a, b in zip(sl, sl[1:])))
+            whole = [k for k in range(L // bay) if k * bay >= 60 and (k + 1) * bay <= L - 60]
+            self.assertTrue(len(sl) >= 4 * len(whole))
+        self.assertEqual(len(sp.door_slots(540, 260)), 32)     # 10 bays of 54 ft: the 8 between the end bays
+        self.assertEqual(sp.door_slots(540, 260)[0], 60.75)
+        self.assertEqual(len(sp.door_slots(728, 260)), 46)     # 14 bays of 52 ft: the first slot of bay 2 is 58.5 ft from the end
+        self.assertEqual(sp.door_slots(728, 260)[0], 71.5)
+        self.assertEqual(sp.door_slots(110, 160), [])
+
+    def test_a_plan_is_drawn_on_the_grid(self):
+        for key, mk in (("grid 600x700", lambda: site(600, 700)), ("grid 900x900", lambda: site(900, 900)),
+                        ("grid 520x640", lambda: site(520, 640))):
+            rec, d = planned(key, mk)
+            b = rec["building"]
+            g = b["grid"]
+            self.assertEqual(b["L_ft"], g["bays_along"] * g["bay_along_ft"], key)
+            self.assertIn(g["bay_along_ft"], (52, 54, 56))
+            walls = g["speed_bays"]
+            self.assertEqual(b["D_ft"], walls * 60 + g["bays_deep"] * g["bay_deep_ft"], key)
+            self.assertIn(b["D_ft"], (160, 195, 240, 260, 280, 310, 470, 520, 600))
+            self.assertEqual(g["door_centres_ft"], g["bay_along_ft"] / 4)
+            self.assertEqual(rec["operator_decisions"]["structural_grid"],
+                             {"bays_along_ft": [52, 54, 56], "bays_deep_ft": [50, 45, 55, 48, 40], "speed_bay_ft": 60, "doors_per_bay": 4})
+            self.assertEqual(rec["operator_decisions"]["market_depths"], {"rear": [160, 195, 240, 260, 280, 310], "cross": [470, 600]})
+            # every door drawn stands in a slot of its wall, no two in one, none on a column line
+            p = d.p
+            c = list(p.building.exterior.coords)
+            ux, uy = (c[1][0] - c[0][0]) / p.L, (c[1][1] - c[0][1]) / p.L
+            us = sorted(round((ln.coords[0][0] - c[0][0]) * ux + (ln.coords[0][1] - c[0][1]) * uy, 6) for ln in p.doors_geom)
+            self.assertEqual(len(us), rec["doors"], key)
+            slots = [round(u, 6) for u in sp.door_slots(p.L, p.v["D"])]
+            self.assertEqual(len(set(us)), len(us) // walls, key)
+            self.assertTrue(set(us) <= set(slots), key)
+            self.assertTrue(rec["doors"] <= walls * len(slots))
+            # the column lines: one at every bay, all inside the building
+            cl = sp.column_lines(p)
+            self.assertEqual(len(cl), g["bays_along"] - 1 + g["bays_deep"] + (1 if walls == 2 else 0), key)
+            self.assertTrue(all(p.building.buffer(0.01).contains(ln) for ln in cl))
+            self.assertEqual(sorted(round(ln.length) for ln in cl), sorted([b["D_ft"]] * (g["bays_along"] - 1) + [round(b["L_ft"])] * (len(cl) - g["bays_along"] + 1)))
+            svg = sr.render(d, rec)
+            self.assertIn("Column grid", svg)
+            self.assertIn(sp.grid_short(g), svg)
+            self.assertIn('stroke-dasharray="2 3"', svg)
+
+    @unittest.skipUnless(FIXTURES.is_dir(), "no reference fixtures")
+    def test_the_reference_sites_on_the_grid(self):
+        # the two real parcel shapes, with the real search angles (as ReferenceSites): the plans drawn
+        with mock.patch.object(sitefit, "_angles", REAL_ANGLES):
+            for name, want, cfg in (("rank21", (572.0, 160, 92000), "rear-load 160 deep, court only, cars along office wall"),
+                                    ("rank25", (364.0, 195, 71000), "rear-load 195 deep, court only, cars at office end")):
+                rec, _ = ref_plan(name)
+                b = rec["building"]
+                self.assertEqual((b["L_ft"], b["D_ft"], b["sf"]), want, name)
+                self.assertEqual(rec["configuration"], cfg)
+                self.assertIs(rec["feasible"], True)
+                self.assertIs(rec["detention"]["drains_by_gravity"], True)
+                self.assertEqual(b["L_ft"], b["grid"]["bays_along"] * b["grid"]["bay_along_ft"])
+                self.assertNotIn("STREET_FACING_DOCKS", names(rec))
+        # #21: the land pass's plan (the pond pass's 91,000 SF before the grid); the pond holds back 98,000 SF
+        rec, _ = ref_plan("rank21")
+        self.assertIs(rec["inputs"]["land_pass"]["drawn"], True)
+        self.assertEqual(rec["selection"]["without_pond"]["sf"], 98000)
+
+    def test_the_speed_bay_line_is_at_the_dock_wall(self):
+        rec, d = planned("grid 600x700", lambda: site(600, 700))
+        p = d.p
+        self.assertEqual(p.v["type"], "rear")
+        along = [ln for ln in sp.column_lines(p) if round(ln.length) == round(p.L)]
+        court = p.courts[0]
+        # the line nearest the court is one speed bay from the dock wall; the next is one bay further in
+        dist = sorted(round(ln.distance(court), 3) for ln in along)
+        g = rec["building"]["grid"]
+        self.assertEqual(dist[:2], [60.0, 60.0 + g["bay_deep_ft"]])
+
+    def test_switched_off_the_default_behaviour_sizes_as_before(self):
+        # STRUCTURAL_GRID = False: the market depths, 20 ft steps and no grid in the record (the scenario
+        # tests of earlier reviews that depend on those sizes use it); the decisions differ, so --merge refuses to mix
+        on = sp.PlanOptions().decisions()
+        self.patch(sp, "STRUCTURAL_GRID", False)
+        rec, _ = sp.plan_site(site(600, 700))
+        self.assertNotIn("grid", rec["building"])
+        self.assertNotIn("structural_grid", rec["operator_decisions"])
+        self.assertEqual(rec["operator_decisions"]["market_depths"], {"rear": [160, 190, 230, 270, 310], "cross": [470, 600]})
+        self.assertEqual(rec["building"]["L_ft"] % 20, 0)
+        self.assertIn(rec["building"]["D_ft"], (160, 190, 230, 260, 270, 310))
+        self.assertNotEqual(on, rec["operator_decisions"])
+        self.assertIs(sp.PlanOptions().grid, False)
+
+    def test_prototype_behaviour_is_not_on_the_grid(self):
+        rec, d = planned("grid 600x700", lambda: site(600, 700), sp.PlanOptions(behaviour="prototype"))
+        self.assertNotIn("grid", rec["building"])
+        self.assertNotIn("structural_grid", rec["operator_decisions"])
+        self.assertEqual(rec["operator_decisions"]["market_depths"], {"rear": [160, 190, 230, 270, 310], "cross": [470, 600]})
+        self.assertEqual(rec["building"]["L_ft"] % 20, 0)
+        svg = sr.render(d, rec)
+        self.assertNotIn("Column grid", svg)
+        self.assertNotIn('stroke-dasharray="2 3"', svg)
+        # its doors are spread evenly at 12 ft or more, as the prototype drew them
+        p = d.p
+        cap = int((p.L - 120) // 12)
+        self.assertEqual(p.doors, min(round(p.sf / 5000), cap))
 
 
 # ---------------------------------------------------------------------------
@@ -561,9 +752,10 @@ class Plans(Offline):
 
     def test_trailer_ratio_is_consistent(self):
         o = sp.PlanOptions(trailer_tiers=sp.trailer_tiers_from("1.3"))
-        # 1000 x 1000 ft: the plan drawn has a drop yard (the ranking no longer
-        # trades floor area for trailer stalls, so 800 x 800 draws none)
-        rec, d = planned("tr13c", lambda: site(1000, 1000), o)
+        # 1000 x 1100 ft: the plan drawn has a drop yard (the ranking no longer
+        # trades floor area for trailer stalls, so 800 x 800 draws none; on
+        # the structural grid of reviews/46 nor does 1000 x 1000)
+        rec, d = planned("tr13d", lambda: site(1000, 1100), o)
         self.assertGreater(rec["trailers"]["drop_yards"], 0)     # the drop-yard branch runs
         self.assertEqual(rec["trailers"]["target"], math.ceil(1.3 * rec["doors"]))
         self.assertEqual(rec["operator_decisions"]["trailer_target_tiers"][0][1], 1.3)
@@ -1416,8 +1608,11 @@ class PondRoom(Offline):
         # reference site #21: the longest fit left the pond no room and the
         # building used to be shortened where it stood (68,000 SF). With the
         # pond reserved on the low ground first, the same cross-section
-        # holds 480 ft (reviews/40: 84,000 SF moved; reviews/41: 91,000 SF)
-        rec, _ = ref_plan("rank21")
+        # holds 480 ft (reviews/40: 84,000 SF moved; reviews/41: 91,000 SF).
+        # (The sizes before the structural grid of reviews/46, where this
+        # is the pond pass's plan; on the grid the land pass draws 92,000
+        # SF: StructuralGrid.test_the_reference_sites_on_the_grid.)
+        rec, _ = ref_plan("rank21", STRUCTURAL_GRID=False)
         self.assertIs(rec["feasible"], True)
         self.assertEqual((rec["building"]["L_ft"], rec["building"]["D_ft"], rec["building"]["sf"]), (480.0, 190, 91000))
         self.assertEqual(rec["configuration"], "rear-load 190 deep, court only, cars along office wall")
@@ -1427,7 +1622,7 @@ class PondRoom(Offline):
         self.assertLess(rec["detention"]["pond_over_pad_ft"], 0)
         self.assertNotIn("STREET_FACING_DOCKS", names(rec))
         # without the pass, the old plan
-        old, _ = ref_plan("rank21", POND_ROOM_MAX_TRIES=0, LAND_MAX_TRIES=0)
+        old, _ = ref_plan("rank21", POND_ROOM_MAX_TRIES=0, LAND_MAX_TRIES=0, STRUCTURAL_GRID=False)
         self.assertEqual(old["building"]["sf"], 68000)
         self.assertEqual(old["inputs"]["pond_room"]["tries"], 0)
 
@@ -1458,7 +1653,7 @@ class PondRoom(Offline):
             return real(*a, **k)
         with mock.patch.object(sp, "fit_variant", slow):
             rec, _ = sp.plan_site(inp, sp.PlanOptions(max_seconds=100.0), clock=lambda: t[0])
-        self.assertEqual(rec["building"]["sf"], 68000)
+        self.assertEqual(rec["building"]["sf"], 66000)          # the search's own plan (68,000 SF before the grid of reviews/46)
         self.assertIs(rec["inputs"]["pond_room"]["skipped_for_time"], True)
         self.assertNotIn("PLAN_BUDGET_EXCEEDED", names(rec))
 
@@ -1466,7 +1661,7 @@ class PondRoom(Offline):
         # the pass out of its own time at once: the search's plan, no flag
         rec, _ = ref_plan("rank21", POND_ROOM_TIME_SHARE=0.0, LAND_MAX_TRIES=0)
         self.assertIs(rec["inputs"]["pond_room"]["cut_short"], True)
-        self.assertEqual(rec["building"]["sf"], 68000)
+        self.assertEqual(rec["building"]["sf"], 66000)          # the search's own plan (68,000 SF before the grid of reviews/46)
         self.assertIs(rec["feasible"], True)
         self.assertNotIn("PLAN_BUDGET_EXCEEDED", names(rec))
         self.assertNotIn("SECOND_BUILDING_NOT_SEARCHED", names(rec))
@@ -1477,6 +1672,10 @@ class PondRoom(Offline):
         # 1 ft relief difference. A plan the pass adds needs more floor
         # area, or the same with as many stalls (or a pond that drains
         # where the plan before it had none: reviews/41).
+        # (The sizes before the structural grid of reviews/46: on the grid
+        # the pass adds 234,000 SF to this site's 212,000, neither with
+        # stalls, and the case of equal floor area does not arise.)
+        self.patch(sp, "STRUCTURAL_GRID", False)
         mk = lambda: site(800, 900, z=lambda x, y: 900 + 0.02 * x + 0.03 * y)
         with mock.patch.object(sp, "POND_ROOM_MAX_TRIES", 0), mock.patch.object(sp, "LAND_MAX_TRIES", 0):
             off, _ = sp.plan_site(mk())
@@ -1545,9 +1744,10 @@ class Drainage(Offline):
         # drawn before had its pond on ground 9 ft ABOVE the pad (the truck
         # court had the low side). Now the pond is on the low ground and
         # the building above it, docks away from the street.
+        # (70,000 SF, 160 ft deep, before the structural grid of reviews/46.)
         rec, d = ref_plan("rank25")
-        self.assertEqual(rec["building"]["sf"], 70000)
-        self.assertEqual(rec["configuration"], "rear-load 160 deep, court only, cars along office wall")
+        self.assertEqual(rec["building"]["sf"], 71000)
+        self.assertEqual(rec["configuration"], "rear-load 195 deep, court only, cars at office end")
         self.assertIs(rec["feasible"], True)
         self.assertIs(rec["detention"]["drains_by_gravity"], True)
         self.assertLess(rec["detention"]["pond_over_pad_ft"], -10)
@@ -1562,8 +1762,9 @@ class Drainage(Offline):
     def test_a_draining_layout_ranks_before_a_larger_one_that_does_not(self):
         # the ranking alone (no pass): the 67,000 SF layout with its pond
         # above the pad is no longer drawn; the read-out names it and why
+        # (the layout drawn: 61,000 SF before the structural grid of reviews/46)
         rec, _ = ref_plan("rank25", POND_ROOM_MAX_TRIES=0, LAND_MAX_TRIES=0)
-        self.assertEqual(rec["building"]["sf"], 61000)
+        self.assertEqual(rec["building"]["sf"], 66000)
         self.assertIs(rec["detention"]["drains_by_gravity"], True)
         up = rec["selection"]["upside"]
         self.assertEqual(up["sf"], 67000)
@@ -1609,7 +1810,7 @@ class Drainage(Offline):
 
         def spy(p, ctx, others=None):
             o = real(p, ctx, others)
-            if o["ok"] and o.get("drains") is False and p.sf == 67200:
+            if o["ok"] and o.get("drains") is False and p.sf == 66560:        # 416 x 160 ft on the grid of reviews/46 (420 x 160 before)
                 seen.setdefault("uphill", (p, ctx))
             return o
         with mock.patch.object(sp, "finish", spy), mock.patch.object(sp, "POND_ROOM_MAX_TRIES", 0):
@@ -1628,7 +1829,7 @@ class Drainage(Offline):
         with mock.patch.object(sitefit, "_angles", lambda rings: [0.0, 90.0]):
             rec, d = sp.plan_site(site(1600, 1000, front=two, z=lambda x, y: 930 - 0.00008 * (y - 500) ** 2))
         self.assertIn("second_building", rec)
-        self.assertEqual(rec["total_sf"], 543000)
+        self.assertEqual(rec["total_sf"], 531000)                        # (543,000 before the structural grid of reviews/46)
         self.assertEqual(len(rec["detention"]["ponds_over_pad_ft"]), rec["detention"]["ponds"])
         # the second building's pond reads against its own pad, which the sheet prints too
         self.assertIn("pad_elev_ft", rec["second_building"])
@@ -1645,10 +1846,12 @@ class Drainage(Offline):
             with mock.patch.object(sp, "POND_ROOM_MAX_TRIES", 0):
                 off, _ = sp.plan_site(mk())
             on, _ = sp.plan_site(mk())
-        self.assertEqual(off["building"]["sf"], 170000)
+        # (175,000 and 137,000 SF on the structural grid of reviews/46: the
+        # layout that drains is 195 ft deep where a 230 ft one stood.)
+        self.assertEqual(off["building"]["sf"], 175000)
         self.assertIn("POND_UPHILL", names(off, 2))
         self.assertIn("STREET_FACING_DOCKS", names(off))
-        self.assertEqual(on["building"]["sf"], 156000)
+        self.assertEqual(on["building"]["sf"], 137000)
         self.assertIs(on["detention"]["drains_by_gravity"], True)
         self.assertIn("STREET_FACING_DOCKS", names(on))
         self.assertEqual(on["inputs"]["pond_room"]["layouts"], 3)        # each starting layout counted once
@@ -1840,6 +2043,10 @@ class Grading(Offline):
         # court was on the high side; the same footprint turned has it on
         # the low side and moves 11,000 CY less, with the same floor area,
         # stalls and flags
+        # (The sizes before the structural grid of reviews/46: the 240 ft
+        # deep building the grid draws here cannot be turned, its car route
+        # fails, and the record says so.)
+        self.patch(sp, "STRUCTURAL_GRID", False)
         wet = wgs(box(500, 300, 700, 700))
         mk = lambda: site(700, 700, constraints_wgs=[wet], constraints_near_wgs=[wet], z=lambda x, y: 900 - 0.02 * x)
         on, d = sp.plan_site(mk())
@@ -1889,7 +2096,7 @@ class Grading(Offline):
             rec, _ = sp.plan_site(mk())
             with mock.patch.object(sp, "SECOND_MIN_SF", 10 ** 9):           # no second building to lose: the turn is taken
                 alone, _ = sp.plan_site(mk())
-        self.assertEqual(rec["total_sf"], 543000)
+        self.assertEqual(rec["total_sf"], 531000)                            # (543,000 before the structural grid of reviews/46)
         ds = rec["inputs"]["dock_side"]
         self.assertEqual((ds["turned"], ds["outcome"], ds["saved_cy"]), (False, "refused", 0))
         self.assertEqual([r["why"] for r in ds["refused"]], ["it would cost the second building"])
@@ -2195,7 +2402,7 @@ class Trucks(Offline):
         two = shapely.MultiLineString([[(0, 0), (1600, 0)], [(0, 1000), (1600, 1000)]])
         with mock.patch.object(sitefit, "_angles", lambda rings: [0.0, 90.0]):
             rec, d = sp.plan_site(site(1600, 1000, front=two, z=lambda x, y: 930 - 0.00008 * (y - 500) ** 2))
-        self.assertEqual(rec["total_sf"], 543000)
+        self.assertEqual(rec["total_sf"], 531000)                            # (543,000 before the structural grid of reviews/46)
         tp2 = rec["second_building"]["truck_path"]
         self.assertTrue(tp2["designed"])
         # each way in keeps off the other building and its parking
@@ -2316,7 +2523,8 @@ class Land(Offline):
         rec, d = sp.plan_site(mk())
         with mock.patch.object(sp, "LAND_MAX_TRIES", 0):
             before, _ = sp.plan_site(mk())
-        self.assertEqual((before["building"]["sf"], before["inputs"]["land_pass"]), (114000, {"tried": 0, "found": 0, "drawn": False}))
+        # (125,000 SF before the pass on the structural grid of reviews/46: a 240 ft deep building where a 230 ft one stood)
+        self.assertEqual((before["building"]["sf"], before["inputs"]["land_pass"]), (125000, {"tried": 0, "found": 0, "drawn": False}))
         lp = rec["inputs"]["land_pass"]
         self.assertEqual((rec["building"]["sf"], lp["drawn"]), (135000, True))
         self.assertTrue(1 <= lp["found"] <= sp.LAND_KEEP and lp["tried"] <= sp.LAND_MAX_TRIES)
@@ -2373,9 +2581,9 @@ class Land(Offline):
             alone, _ = sp.plan_site(mk())
         self.assertEqual((alone["total_sf"], "second_building" in alone), (335000, False))
         self.assertEqual(rec["building"]["sf"], 335000)                      # building 1 as it was
-        self.assertEqual(rec["total_sf"], 450000)
+        self.assertEqual(rec["total_sf"], 444000)                            # (450,000 and 115,000 before the structural grid of reviews/46)
         sb = rec["second_building"]
-        self.assertEqual((sb["sf"], sb["own_driveways"]), (115000, False))
+        self.assertEqual((sb["sf"], sb["own_driveways"]), (109000, False))
         self.assertIn("SECOND_ACCESS_THROUGH_FIRST", names(rec, 2))          # a condition, said plainly
         note = [f["note"] for f in rec["flags"][2] if f["flag"] == "SECOND_ACCESS_THROUGH_FIRST"][0]
         self.assertRegex(note, r"its trucks run about [\d,]+ ft over building 1's truck road and court")
@@ -2434,7 +2642,7 @@ class Land(Offline):
         # in a plan: a wetland band across a 750 x 850 ft lot. The layout the pass would add needed its pond beyond the band.
         band = wgs(box(0, 640, 750, 680))
         rec, d = sp.plan_site(site(750, 850, constraints_wgs=[band], constraints_near_wgs=[band]))
-        self.assertEqual(rec["building"]["sf"], 114000)
+        self.assertEqual(rec["building"]["sf"], 112000)                      # (114,000 before the structural grid of reviews/46)
         for pond in d.o["ponds"]:
             link = LineString(sp.nearest_points(pond, d.p.module))
             self.assertFalse(link.crosses(d.constraints))
@@ -2454,6 +2662,9 @@ class Land(Offline):
         # review 44/02, finding 5. A tight 560 x 600 ft lot: the pass found
         # 72,000 SF with no trailer stalls where the plan had 70,000 SF and
         # 7. Under 5% more floor area does not buy the stalls.
+        # (The sizes before the structural grid of reviews/46: on the grid
+        # the pass finds 81,000 SF against 67,000, a fifth more, and takes it.)
+        self.patch(sp, "STRUCTURAL_GRID", False)
         mk = lambda: site(560, 600, z=lambda x, y: 900 - 0.03 * y)
         rec, _ = sp.plan_site(mk())
         self.assertEqual((rec["building"]["sf"], rec["trailers"]["total"]), (70000, 7))

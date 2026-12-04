@@ -55,7 +55,7 @@ from shapely.ops import substring, unary_union
 from . import sitefit
 from . import siteplan_assess as assess
 from .plan import _esc
-from .siteplan import COMP_BAND_SF_PER_AC, COURT, RIM, TRAILER_ROW, Drawing, rnd
+from .siteplan import COMP_BAND_SF_PER_AC, COURT, RIM, TRAILER_ROW, Drawing, column_lines, grid_short, rnd
 
 # The plan's colours follow published industrial site plans, in the muted
 # tones of a presentation plan: open ground a soft green with a grass
@@ -547,6 +547,12 @@ def render(d: Drawing, rec: dict) -> str:
         out.append(poly(translate(pp.building, SHADOW_PX / s, -SHADOW_PX / s), C["shadow"], op=0.16))
         out.append(poly(pp.building, C["bldg"], C["bldg_s"], 1.8, extra='stroke-linejoin="round"'))
         out.append(poly(pp.building.buffer(-3.0 / s, join_style=2), "none", C["bldg_s"], 0.5, extra='stroke-opacity="0.45"'))
+        if (rec.get("building") or {}).get("grid"):
+            # the column grid (the default behaviour's record carries it): bays along the dock wall, the speed bay at it
+            cl = column_lines(pp)
+            if cl:
+                out.append(f'<path d="{lpath(unary_union(cl))}" stroke="{C["bldg_s"]}" stroke-width="0.6" fill="none" '
+                           f'stroke-opacity="0.5" stroke-dasharray="2 3"/>')
         for g in pp.offices:
             out.append(poly(g, C["office"], C["bldg_s"], 0.8))
         if pp.doors_geom:
@@ -885,6 +891,11 @@ def render(d: Drawing, rec: dict) -> str:
                          ("Earthwork, stepped", f"{_int(st['moved_cy'])} CY (cut {_int(st['cut_cy'])}, fill {_int(st['fill_cy'])})", False)]
         if sb:
             rows.insert(1, ("Building 2", f"{sb['sf']:,} SF, {sb['doors']} doors, {sb['trailers']} trailers", True))
+            if sb.get("grid"):
+                rows.insert(2, ("Column grid 2", grid_short(sb["grid"]), False))
+        if b.get("grid"):
+            # the structural grid the building is sized on (default behaviour's record), under the building's row
+            rows.insert(1, ("Column grid", grid_short(b["grid"]), False))
         t, y2 = kv(x2, y2 + 2, half, rows)
         col.append(t)
         cy = max(y1, y2) + 10

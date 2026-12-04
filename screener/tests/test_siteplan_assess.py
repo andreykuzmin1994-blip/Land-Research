@@ -469,7 +469,10 @@ class PlannedSite(ts.Offline):
         self.assertIs(rec["feasible"], False)
         self.assertEqual(rec["assessment"]["status"], "blocked")
         self.assertEqual(rec["total_sf"], 0)
-        self.assertEqual(rec["assessment"]["next_steps"][0]["workstream"], assess.W_STORM)
+        # the pond is a first step (on the structural grid of reviews/46 the layout reported also has a
+        # car route outside its envelope, which is listed before it)
+        self.assertIn(assess.W_STORM, [st["workstream"] for st in rec["assessment"]["next_steps"][:2]])
+        self.assertIn("POND_DOES_NOT_FIT", ts.names(rec, 1))
         # every layout failed on the pond, so none "passed": no upside is claimed
         self.assertIsNone(rec["selection"]["upside"])
         self.assertIn("No layout passed", rec["selection"]["basis"])
@@ -767,11 +770,14 @@ class ReferenceSite(ts.Offline):
         # the ranking the largest passing layout is drawn; the read-out says
         # what meeting the trailer target would cost and what the pond holds.
         # (The search's own plan, 68,000 SF: the pond-first pass of
-        # reviews/41 now reaches 91,000 SF on this site, within 5% of what
-        # the pond held back, and the read-out then has no pond line.)
+        # reviews/41 reached 91,000 SF on this site, within 5% of what
+        # the pond held back, and the read-out then had no pond line. On
+        # the structural grid of reviews/46 the plan is 92,000 SF and the
+        # largest layout the pond holds back 98,000, 7% more: the line is
+        # there again.)
         rec, d = ts.ref_plan("rank21", POND_ROOM_MAX_TRIES=0, LAND_MAX_TRIES=0)
         now, _ = ts.ref_plan("rank21")
-        self.assertIsNone(now["selection"]["without_pond"])
+        self.assertEqual((now["building"]["sf"], now["selection"]["without_pond"]["sf"]), (92000, 98000))
         self.assertTrue(now["selection"]["with_trailers"]["trailers"] >= 1)
         self.assertIsNot(now["alternatives"][0].get("drains"), False)
         sel = rec["selection"]

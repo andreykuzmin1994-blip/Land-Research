@@ -62,6 +62,12 @@ the prototype set, market depths and edge strip are constants only):
   prototypes are read (read-only) from ``sitefit.PROTOTYPES``; front-load
   is not drawn. ``MARKET_REAR_DEPTHS`` / ``MARKET_CROSS_DEPTHS`` are market
   comps (operator=False) that fill the 166k-312k SF gap.
+- ``BAYS_ALONG_FT`` = (52, 54, 56), ``SPEED_BAY_FT`` = 60,
+  ``GRID_REAR_DEPTHS`` / ``GRID_CROSS_DEPTHS``: the structural grid the
+  default behaviour sizes on (reviews/46). A length is whole bays and a
+  depth is speed bays + whole bays; the operator's prototypes take the
+  whole bays inside their own length range (624 of 640 ft, 988 of
+  1,000 ft at most).
 - ``OTHER_EDGE_MIN_PAVE_FT`` = 10: a landscape strip on other lot lines.
 
 DECIDED by the operator on 2026-11-17 (default behaviour only; reviews/38):
@@ -219,6 +225,36 @@ UNDERGROUND_DETENTION = False
 OPEN_YARD_RULE_FT = 60
 MARKET_REAR_DEPTHS = (160, 190, 230, 270, 310)   # market comps, operator=False
 MARKET_CROSS_DEPTHS = (470, 600)
+# The structural grid (reviews/46; default behaviour only). A warehouse is
+# built on a column grid. Along the dock wall the bays are of one width,
+# each holding DOORS_PER_BAY dock doors between its columns; across the
+# depth a SPEED_BAY_FT staging bay stands at each dock wall with equal
+# bays between. So a length is a whole number of bays (not a 20 ft step)
+# and a depth is speed bays + whole bays. From spec sheets and dimensioned
+# plans of about a dozen Georgia buildings read on 2026-12-04 (not a
+# survey): 52, 54 or 56 ft along the wall (wider with clear height; never
+# 50), 60 ft speed bays, 40 to 55 ft between (most often 50), lengths that
+# are exact multiples of the bay.
+# - A designer picks the bay to suit the site: a length may be whole bays
+#   of any width in BAYS_ALONG_FT.
+# - GRID_REAR_DEPTHS replaces the market list's 190, 230 and 270 ft (no
+#   grid of these bays makes them) by 195, 240 and 280, and adds 260:
+#   160 = 60 + 2 x 50, 195 = 60 + 3 x 45, 240 = 60 + 4 x 45,
+#   260 = 60 + 4 x 50, 280 = 60 + 4 x 55, 310 = 60 + 5 x 50. The market
+#   cross-dock depths are on a grid already (470 = 120 + 7 x 50,
+#   600 = 120 + 10 x 48), as are the operator's (260, 520).
+# - The operator's prototypes keep their depth and length range and take
+#   the whole bays inside the range.
+STRUCTURAL_GRID = True       # False: the default behaviour sizes as before reviews/46 (market depths, 20 ft steps, doors at 12 ft)
+BAYS_ALONG_FT = (52, 54, 56)
+BAYS_DEEP_FT = (50, 45, 55, 48, 40)      # the first that makes the depth is the one recorded
+SPEED_BAY_FT = 60
+DOORS_PER_BAY = 4
+GRID_REAR_DEPTHS = (160, 195, 240, 260, 280, 310)
+GRID_CROSS_DEPTHS = MARKET_CROSS_DEPTHS
+WIDE_BAY_FROM_SF = 200_000   # the 36 ft clear buildings: the widest bay that divides the length is recorded (below: the narrowest)
+SHALLOW_MAX_D = 190        # a building this deep or less may be as short as 1.6 x its depth (else 2.0)
+GRID_SHALLOW_MAX_D = 195   # ... on the grid: 195 stands where 190 stood
 OTHER_EDGE_MIN_PAVE_FT = 10
 # A dual soil group ('B/D') is read as the letter that gives the larger
 # detention storage (with HSG_K that is the drained letter, as the prototype
@@ -464,6 +500,11 @@ class PlanOptions:
         return self.behaviour != "prototype"
 
     @property
+    def grid(self) -> bool:
+        """Sized on the structural grid (reviews/46): the default behaviour, unless switched off."""
+        return self.fixes and STRUCTURAL_GRID
+
+    @property
     def ranking(self) -> dict[str, Any]:
         return RANKING if self.fixes else PROTOTYPE_RANKING
 
@@ -472,7 +513,10 @@ class PlanOptions:
                 "market_parking_tiers": [list(t) for t in MARKET_PARKING_TIERS],
                 "trailer_target_tiers": [list(t) for t in self.trailer_tiers],
                 "prototypes": [f"{k} {int(sitefit.PROTOTYPES[k]['W'])}" for k in PLANNER_PROTOTYPES],
-                "market_depths": {"rear": list(MARKET_REAR_DEPTHS), "cross": list(MARKET_CROSS_DEPTHS)},
+                "market_depths": ({"rear": list(GRID_REAR_DEPTHS), "cross": list(GRID_CROSS_DEPTHS)} if self.grid
+                                  else {"rear": list(MARKET_REAR_DEPTHS), "cross": list(MARKET_CROSS_DEPTHS)}),
+                **({"structural_grid": {"bays_along_ft": list(BAYS_ALONG_FT), "bays_deep_ft": list(BAYS_DEEP_FT), "speed_bay_ft": SPEED_BAY_FT,
+                                        "doors_per_bay": DOORS_PER_BAY}} if self.grid else {}),
                 "other_edge_min_pave_ft": OTHER_EDGE_MIN_PAVE_FT,
                 "dual_hsg": DUAL_HSG_USE if self.fixes else "drained (first letter)",
                 "underground_detention": ("yes" if self.underground else "no") if self.fixes else "not set (prototype)",
@@ -931,12 +975,100 @@ def _row_text(row: bool, cross: bool) -> str:
     return "court + trailer row" if row else "court only"
 
 
-def variants() -> list[dict[str, Any]]:
+def bay_along(L: float, D: float) -> int:
+    """The bay along the dock wall that length L is whole bays of. Where
+    more than one width divides it: the widest for a building of
+    WIDE_BAY_FROM_SF and up, the narrowest below (the first of
+    BAYS_ALONG_FT where none does)."""
+    fits = [b for b in BAYS_ALONG_FT if abs(L / b - round(L / b)) < 1e-9]
+    if not fits:
+        return BAYS_ALONG_FT[0]
+    return max(fits) if L * D >= WIDE_BAY_FROM_SF else min(fits)
+
+
+def bays_deep(kind: str, D: float) -> tuple[int, int] | None:
+    """(bays, bay depth) between the speed bays of a building D deep: the
+    first depth of BAYS_DEEP_FT that makes it; None where none does."""
+    inner = D - (1 if kind == "rear" else 2) * SPEED_BAY_FT
+    for d in BAYS_DEEP_FT:
+        n = inner / d
+        if n >= 1 - 1e-9 and abs(n - round(n)) < 1e-9:
+            return int(round(n)), d
+    return None
+
+
+def grid_lengths(lo: float, hi: float) -> list[int]:
+    """Every length from lo to hi that is whole bays of one width."""
+    return sorted({n * b for b in BAYS_ALONG_FT for n in range(math.ceil(lo / b - 1e-9), math.floor(hi / b + 1e-9) + 1)})
+
+
+def grid_of(kind: str, D: float, L: float) -> dict[str, Any]:
+    """A building's column grid, for the record and the sheet: whole bays
+    along the dock wall and across the depth; None where a dimension is
+    not whole bays (an operator prototype of another depth)."""
+    b = bay_along(L, D)
+    na = L / b
+    deep = bays_deep(kind, D)
+    return {"bay_along_ft": b, "bays_along": int(round(na)) if abs(na - round(na)) < 1e-9 else None,
+            "bay_deep_ft": deep[1] if deep else None, "bays_deep": deep[0] if deep else None,
+            "speed_bay_ft": SPEED_BAY_FT, "speed_bays": 1 if kind == "rear" else 2,
+            "doors_per_bay": DOORS_PER_BAY, "door_centres_ft": b / DOORS_PER_BAY}
+
+
+def grid_text(g: dict[str, Any]) -> str:
+    along = (f"{g['bays_along']} bays of {g['bay_along_ft']} ft along the dock wall" if g["bays_along"]
+             else f"length not whole {g['bay_along_ft']} ft bays")
+    speed = f"a {g['speed_bay_ft']} ft speed bay" if g["speed_bays"] == 1 else f"two {g['speed_bay_ft']} ft speed bays"
+    deep = (f"{speed} and {g['bays_deep']} bays of {g['bay_deep_ft']} ft across" if g["bays_deep"]
+            else f"depth not {speed} and whole bays")
+    return f"{along}; {deep}"
+
+
+def grid_short(g: dict[str, Any]) -> str:
+    """The grid in one short line, for the sheet's takeoff table."""
+    along = f"{g['bays_along']} bays x {g['bay_along_ft']} ft" if g["bays_along"] else "length off the grid"
+    speed = f"{g['speed_bay_ft']} ft speed bay" if g["speed_bays"] == 1 else f"2 x {g['speed_bay_ft']} ft speed bays"
+    deep = f"{speed} + {g['bays_deep']} x {g['bay_deep_ft']} ft" if g["bays_deep"] else "depth off the grid"
+    return f"{along}; {deep}"
+
+
+def column_lines(p: "Plan") -> list[LineString]:
+    """The column lines of a building's grid, for the drawing: one across
+    the building at every bay along the dock wall and one along it at
+    every bay across the depth (the speed bay against each dock wall).
+    Only the lines of a dimension that is whole bays."""
+    g = grid_of(p.v["type"], p.v["D"], p.L)
+    c = list(p.building.exterior.coords)       # build(): (u0, v0), (u1, v0), (u1, v1), (u0, v1); a rear-load's dock wall is the v1 side
+
+    def at(tu: float, tv: float) -> tuple[float, float]:
+        return (c[0][0] + (c[1][0] - c[0][0]) * tu + (c[3][0] - c[0][0]) * tv,
+                c[0][1] + (c[1][1] - c[0][1]) * tu + (c[3][1] - c[0][1]) * tv)
+    out = []
+    if g["bays_along"]:
+        out += [LineString([at(k / g["bays_along"], 0.0), at(k / g["bays_along"], 1.0)]) for k in range(1, g["bays_along"])]
+    if g["bays_deep"]:
+        D, first = p.v["D"], (0.0 if p.v["type"] == "rear" else float(SPEED_BAY_FT))
+        vs = [first + j * g["bay_deep_ft"] for j in range(0 if first else 1, g["bays_deep"] + 1)]
+        out += [LineString([at(0.0, v / D), at(1.0, v / D)]) for v in vs]
+    return out
+
+
+def door_slots(L: float, D: float) -> list[float]:
+    """Where a dock door can stand along a dock wall of length L on the
+    structural grid: DOORS_PER_BAY to a bay, at equal centres between the
+    columns, and none in the END_CLEAR at each end of the wall."""
+    sp = bay_along(L, D) / DOORS_PER_BAY
+    return [u for u in ((k + 0.5) * sp for k in range(int(L / sp + 1e-9))) if END_CLEAR <= u <= L - END_CLEAR]
+
+
+def variants(grid: bool = False) -> list[dict[str, Any]]:
     """Every cross-section tried, in the prototype's order. The operator's
     rear-load and cross-dock come from sitefit.PROTOTYPES (depth W, lengths
-    min_length_ft..L); front-load is not drawn (PLANNER_PROTOTYPES)."""
+    min_length_ft..L); front-load is not drawn (PLANNER_PROTOTYPES).
+    grid=True (the default behaviour): the depths of the structural grid
+    in place of the market list (reviews/46)."""
     out = []
-    for D in MARKET_REAR_DEPTHS:
+    for D in (GRID_REAR_DEPTHS if grid else MARKET_REAR_DEPTHS):
         for row in (True, False):
             for cars in ("side", "end"):
                 out.append({"type": "rear", "D": D, "row": row, "cars": cars, "operator": False,
@@ -950,7 +1082,7 @@ def variants() -> list[dict[str, Any]]:
                         "name": f"operator rear-load {D}, {_row_text(row, False)}, cars along office wall"})
     pc = sitefit.PROTOTYPES["cross"] if "cross" in PLANNER_PROTOTYPES else None
     op_d = int(pc["W"]) if pc else None
-    for D in sorted(set(MARKET_CROSS_DEPTHS) | ({op_d} if op_d else set())):
+    for D in sorted(set(GRID_CROSS_DEPTHS if grid else MARKET_CROSS_DEPTHS) | ({op_d} if op_d else set())):
         for row in (True, False):
             v = {"type": "cross", "D": D, "row": row, "cars": "end", "operator": D == op_d,
                  "name": f"{'operator ' if D == op_d else ''}cross-dock {D} deep, {_row_text(row, True)}, cars at office end"}
@@ -960,11 +1092,15 @@ def variants() -> list[dict[str, Any]]:
     return out
 
 
-def length_range(v: dict[str, Any]) -> tuple[int, int]:
+def length_range(v: dict[str, Any], grid: bool = False) -> tuple[int, int]:
+    """(shortest, longest) length tried. grid=True: the limits themselves,
+    not rounded to 20 ft (fit_variant tries the whole bays between them)."""
+    D = v["D"]
+    k = 1.6 if D <= (GRID_SHALLOW_MAX_D if grid else SHALLOW_MAX_D) else 2.0
+    if grid:
+        return v["Lrange"] if v["operator"] else (math.ceil(max(220, k * D)), math.floor(min(1600, 4.5 * D)))
     if v["operator"]:
         return v["Lrange"]
-    D = v["D"]
-    k = 1.6 if D <= 190 else 2.0
     return max(220, int(k * D) // 20 * 20), min(1600, int(4.5 * D) // 20 * 20)
 
 
@@ -1062,7 +1198,9 @@ def build(v, L, r, fr: Frame, prog: Program, draw: bool = True) -> Plan:
     sw = prog.stall_w
     sf = int(round(L * D))
     walls = 1 if v["type"] == "rear" else 2
-    cap = max(0, int((L - 2 * END_CLEAR) // DOOR_SP))
+    # Default behaviour: doors stand between the columns, DOORS_PER_BAY to a bay (reviews/46).
+    slots = door_slots(L, D) if prog.opts.grid else None
+    cap = len(slots) if slots is not None else max(0, int((L - 2 * END_CLEAR) // DOOR_SP))
     doors = min(round(sf / SF_PER_DOOR), cap * walls)
     target = trailer_target(sf, doors, prog.opts.trailer_tiers)
     code_min = math.ceil(sf / prog.rules["truck_space_sf"]) if prog.rules.get("truck_space_sf") else 0
@@ -1141,7 +1279,10 @@ def build(v, L, r, fr: Frame, prog: Program, draw: bool = True) -> Plan:
     per_wall = [doors // walls + (1 if k < doors % walls else 0) for k in range(walls)]
     for (vw, sg), nd in zip(dock_v, per_wall):
         for k in range(nd if draw else 0):
-            u = uL + END_CLEAR + (L - 2 * END_CLEAR) * (k + 0.5) / max(nd, 1)
+            if slots is not None:
+                u = uL + slots[int((k + 0.5) * len(slots) / nd)]      # spread over the wall's slots, no two in one
+            else:
+                u = uL + END_CLEAR + (L - 2 * END_CLEAR) * (k + 0.5) / max(nd, 1)
             doors_g.append(fr.line(u, vw, u, vw + sg * 12))
     req, rule = required_cars(prog.prule, sf, prog.opts)
     capc = int(r * car_per_row(v, L, sw) * prog.island)
@@ -1195,12 +1336,15 @@ def fit_variant(v, P, B, prog: Program, row_line, res_line, search: Search, leng
     if not pp:
         return None
     rings, origin = sitefit.normalise(pp)
-    lo, hi = length_range(v)
+    grid = prog.opts.grid
+    lo, hi = length_range(v, grid)
     if length_cap is not None:
         hi = min(hi, length_cap)
     if hi < lo:
         return None
-    Ls = list(range(lo, hi + 1, 20))
+    Ls = grid_lengths(lo, hi) if grid else list(range(lo, hi + 1, 20))
+    if not Ls:
+        return None
     for r in range(1, 14):
         depth, _ = geometry_of(v, Ls[0], r)
         lat = sorted({float(geometry_of(v, L, r)[1]) for L in Ls})
@@ -3122,7 +3266,7 @@ def plan_site(inp: SiteInputs, opts: PlanOptions = PlanOptions(), clock: Callabl
         flags.append(("ATL_PARKING_CODE", 2, "Atlanta's 1/600 SF code minimum used (draft; unverified after the parking reforms)"))
     small = [q for q in parts(P) if q.area <= MIN_PART_SF]
     ctx = Ctx(parcel, P, B, wet_buf, trans, cut, steep, dem, meta, rules, runs, jname, constraints, fr.road, hsg, prog, search)
-    VARIANTS = variants()
+    VARIANTS = variants(opts.grid)
     results, excluded = [], Polygon()
     # Layouts that passed every check but the surface pond, at the length
     # first tried (the search goes on to shorten them). Kept for the
@@ -4021,7 +4165,8 @@ def report(inp, p, o, second, parcel, P, B, rules, jname, flags0, late, fr, hypo
     rec.update({
         "fits": True, "hypothetical": hypothetical, "feasible": feasible, "gated": gated, "jurisdiction_rules": jname,
         "configuration": p.v["name"], "operator_prototype": p.v["operator"],
-        "building": {"L_ft": p.L, "D_ft": p.v["D"], "sf": rnd(p.sf, 1000), "office_sf": rnd(OFFICE_SHARE * p.sf, 500), "clear_height_ft": clear},
+        "building": {"L_ft": p.L, "D_ft": p.v["D"], "sf": rnd(p.sf, 1000), "office_sf": rnd(OFFICE_SHARE * p.sf, 500), "clear_height_ft": clear,
+                     **({"grid": grid_of(p.v["type"], p.v["D"], p.L)} if opts.grid else {})},
         "total_sf": rnd(total, 1000) if counted else 0, "total_sf_if_access": rnd(total, 1000),
         "doors": p.doors,
         "trailers": {"court_rows": p.court_stalls, "drop_yards": o["trailers"] - p.court_stalls, "total": o["trailers"], "target": p.trailers_target},
@@ -4053,6 +4198,7 @@ def report(inp, p, o, second, parcel, P, B, rules, jname, flags0, late, fr, hypo
                                   "trailers": o2["trailers"], "trailers_target": q.trailers_target, "cars_capacity": q.car_cap, "cars_required": q.cars_required,
                                   "own_driveways": not o2["shared_access"], "route_ft": round(sum(ln.length for k, ln in o2["routes"] if k == "truck")),
                                   **({"car_route_ft": round(sum(ln.length for k, ln in o2["routes"] if k == "car"))} if fixes else {}),
+                                  **({"grid": grid_of(q.v["type"], q.v["D"], q.L)} if opts.grid else {}),
                                   **({"pad_elev_ft": round(o2["pad_elev"])} if fixes and o2.get("pad_elev") is not None else {}),
                                   **({"truck_path": o2["truck_path"]} if fixes and "truck_path" in o2 else {})}
         rec["totals_both_buildings"] = {"doors": p.doors + q.doors, "trailers": o["trailers"] + o2["trailers"],
