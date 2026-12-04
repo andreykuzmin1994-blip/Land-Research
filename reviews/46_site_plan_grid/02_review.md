@@ -76,8 +76,8 @@ What the author re-checked on the final code:
 
 | Check | Result |
 |---|---|
-| Prototype behaviour, 23 sites x 2 angle modes | PARITY_PLACEHOLDER |
-| Switch off, default behaviour, 23 sites x 2 angle modes against the state before the change (`0030295`) | SWITCH_PLACEHOLDER |
+| Prototype behaviour, 23 sites x 2 angle modes | 46 of 46 records byte-identical to the state before the change |
+| Switch off, default behaviour, 23 sites x 2 angle modes against the state before the change (`0030295`) | 46 of 46 records identical |
 | Every building and second building on the grid, 46 default records | all; no budget flag |
 | The reviewer's 11 surviving planted faults | 9 found by the new tests; a test added for each of the other two, not re-run as faults |
 | Tests | TESTS_PLACEHOLDER |
