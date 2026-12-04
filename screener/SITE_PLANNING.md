@@ -135,23 +135,15 @@ A warehouse is built on a column grid, so the planner sizes on one
   (the shortest drawn are 416 and 616 ft).
 - **Shortening.** A layout that fails a check is tried again 40 ft
   shorter, at the next whole-bay length at or below that: steps of 40 to
-  68 ft (40 ft before the grid). Lengths between two steps are not
-  tried, so a plan can stop one or two bays short of the longest that
-  would pass (seen on three review sites: 336 ft drawn where 364 ft
-  passes; 416 ft where 448 ft passes). Stepping one whole-bay length at
-  a time was tried in the review: three or four sites gained 4 to 8%,
-  two lost 13% and 33%, and the total fell about 1%, so it was not
-  taken. A building 260 ft long is not shortened further (the next
+  68 ft (40 ft before the grid). Once a length passes, the one to three
+  whole-bay lengths the last step passed over are tried, longest first,
+  and the longest that passes is the plan (`reviews/46` F5: without
+  this, 336 ft was drawn where 364 ft passes). Stepping one whole-bay
+  length at a time from the start was tried in the review and not
+  taken: the search allows ten tries a layout, and two sites lost 13%
+  and 33%. A building 260 ft long is not shortened further (the next
   step is under the shortest whole-bay length), as a 260 ft building
   was not before.
-- **Across the depth** a 60 ft speed bay stands at each dock wall (one on
-  a rear-load, two on a cross-dock) with equal bays between: 160 = 60 +
-  2 x 50, 195 = 60 + 3 x 45, 240 = 60 + 4 x 45, 260 = 60 + 4 x 50, 280 =
-  60 + 4 x 55, 310 = 60 + 5 x 50; 470 = 120 + 7 x 50, 520 = 120 + 8 x 50,
-  600 = 120 + 10 x 48. The earlier market depths 190, 230 and 270 ft are
-  on no grid of these bays; 195, 240 and 280 stand in for them and 260
-  is added as a market depth (longer than the operator's prototype
-  allows). The cross-dock depths did not change.
 - **Doors** stand between the columns, four to a bay at equal centres
   (13, 13.5 or 14 ft), none within 60 ft of an end of the wall. The door
   count is still one per 5,000 SF where the wall has the places.
@@ -192,7 +184,34 @@ A warehouse is built on a column grid, so the planner sizes on one
     counted had about 3.3 to 3.4 doors installed per bay; the planner's
     door count is set by floor area (one per 5,000 SF), so four to a bay
     is where a door may stand, not how many there are.
-- **What it did to the plans.** GRID_RESULTS_PLACEHOLDER
+- **What it did to the plans.** It makes them buildable sizes; it does
+  not make them better. On the 23 review sites, before and after
+  (`reviews/46`):
+
+  | | Real search angles | The tests' angles |
+  |---|---|---|
+  | Total floor area | +3.9% | +1.5% |
+  | The same without the largest site | +0.4% | -0.7% |
+  | Sites up / down / same | 11 / 7 / 4 | 9 / 8 / 5 |
+  | Single sites | -12% to +16% | -12% to +9% |
+  | Trailer stalls, all sites | 484 to 374 | 489 to 515 |
+  | Sites meeting their trailer target | 15 to 10 | 15 to 14 |
+  | Severity-2 flags, all sites | 100 to 108 | 94 to 104 |
+
+  The whole net gain is one site (1,800 x 1,900 ft), where a longer
+  cross-dock now fits. A different list of lengths and depths meets the
+  pond, parking and route checks at different places, so single sites
+  move either way: the same order as the dependence on how a parcel sits
+  on the map ("Still out of scope"). With the real angles five sites
+  lose every trailer stall: three for 10 to 16% more floor area (the
+  ranking's rule: floor area first), one that is not feasible either
+  way, and the Fairburn site for nothing (the same 520 x 260 ft
+  building; the pond no longer fits beside its trailer row where the
+  search now places it). New conditions with the real angles: docks
+  facing the street and a short driveway throat on three sites, loading
+  facing homes on the largest. No site lost feasibility and none gained
+  a severity-1 flag; the 350 x 1,500 ft lot, which had no plan, now has
+  a feasible one of 36,000 SF (the smallest building is shorter).
 - **Not in this.** The office is not moved to face the street; no berm
   or wall is drawn along a residential edge; end bays are not shortened
   for a tight site; the clear height does not choose the bay; a 70 ft
